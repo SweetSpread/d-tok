@@ -1,0 +1,13 @@
+target/
+src-tauri/target/
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+data/
+python-d-tok/
+__pycache__/
+*.pyc
+*.pyo
+*.log
