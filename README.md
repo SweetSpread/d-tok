@@ -44,4 +44,5 @@ cargo tauri build --bundles app
 
 ## 라이선스
 
-소스 코드는 [MIT License](./LICENSE)를 따릅니다.
+- 소스 코드: [MIT License](./LICENSE)
+- 이모지 에셋: [Microsoft Fluent Emoji](https://github.com/microsoft/fluentui-emoji) (MIT License)
