@@ -24,9 +24,9 @@ use crate::music::{
 };
 use crate::storage::{
     BackupInfo, ChatMessage, UserProfile, append_chat_log, create_chat_backup, expand_tilde_path,
-    get_backup_dir, get_backup_info as fetch_backup_info, init_start_time, is_lora_starred,
-    load_chat_log, load_profile, save_shutdown_time, toggle_lora_sample, update_chat_log_emotion,
-    update_lora_sample_emotion,
+    get_backup_dir, get_backup_info as fetch_backup_info, get_user_home_dir, init_start_time,
+    is_lora_starred, load_chat_log, load_profile, save_shutdown_time, toggle_lora_sample,
+    update_chat_log_emotion, update_lora_sample_emotion,
 };
 use crate::timers::{start_background_timers, touch_activity};
 
@@ -47,6 +47,7 @@ pub struct InitialData {
     pub had_forgotten: bool,
     pub all_emojis: Vec<EmojiItem>,
     pub default_emotion: String,
+    pub platform: String,
 }
 
 #[tauri::command]
@@ -75,6 +76,7 @@ fn get_initial_data() -> InitialData {
         had_forgotten,
         all_emojis,
         default_emotion: "grinning_face".to_string(),
+        platform: std::env::consts::OS.to_string(),
     }
 }
 
@@ -243,30 +245,94 @@ fn set_backup_dir(dir: String) -> Result<BackupInfo, String> {
 #[tauri::command]
 async fn pick_backup_dir() -> Result<Option<BackupInfo>, String> {
     let picked = tokio::task::spawn_blocking(|| -> Result<Option<String>, String> {
-        let output = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                r#"POSIX path of (choose folder with prompt "d-tok 대화 백업 폴더를 선택하세요")"#,
-            ])
-            .output()
-            .map_err(|e| format!("폴더 선택 창을 열지 못했습니다: {}", e))?;
+        #[cfg(target_os = "macos")]
+        {
+            let output = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    r#"POSIX path of (choose folder with prompt "d-tok 대화 백업 폴더를 선택하세요")"#,
+                ])
+                .output()
+                .map_err(|e| format!("폴더 선택 창을 열지 못했습니다: {}", e))?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("-128") || stderr.to_lowercase().contains("user canceled") {
-                return Ok(None);
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if stderr.contains("-128") || stderr.to_lowercase().contains("user canceled") {
+                    return Ok(None);
+                }
+                return Err(format!("폴더 선택 오류: {}", stderr.trim()));
             }
-            return Err(format!("폴더 선택 오류: {}", stderr.trim()));
+
+            let path = String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_end_matches('/')
+                .to_string();
+            if path.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
         }
 
-        let path = String::from_utf8_lossy(&output.stdout)
-            .trim()
-            .trim_end_matches('/')
-            .to_string();
-        if path.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(path))
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+            let ps_script = concat!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
+                "Add-Type -AssemblyName System.Windows.Forms; ",
+                "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; ",
+                "$dlg.Description = 'd-tok 대화 백업 폴더를 선택하세요'; ",
+                "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
+                "Write-Output $dlg.SelectedPath }"
+            );
+            let output = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-STA", "-Command", ps_script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| format!("폴더 선택 창을 열지 못했습니다: {}", e))?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!("폴더 선택 오류: {}", stderr.trim()));
+            }
+
+            let path = String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_end_matches(['\\', '/'])
+                .to_string();
+            if path.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let output = std::process::Command::new("zenity")
+                .args([
+                    "--file-selection",
+                    "--directory",
+                    "--title=d-tok 대화 백업 폴더를 선택하세요",
+                ])
+                .output()
+                .map_err(|_| {
+                    "폴더 선택 창을 열지 못했습니다. 아래 입력칸에 폴더 경로를 직접 입력해 적용해 주세요."
+                        .to_string()
+                })?;
+
+            if !output.status.success() {
+                return Ok(None);
+            }
+
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if path.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
         }
     })
     .await
@@ -495,9 +561,7 @@ fn export_theme_template(base_theme: Option<String>) -> Result<String, String> {
     let base = base_theme.unwrap_or_else(|| cfg.theme.clone());
     let json_content = build_theme_template_json(&base, &cfg.custom_themes);
 
-    let home = std::env::var("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| crate::storage::get_data_dir());
+    let home = get_user_home_dir();
     let downloads_dir = home.join("Downloads");
     let target_dir = if downloads_dir.exists() {
         downloads_dir

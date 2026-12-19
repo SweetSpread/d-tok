@@ -7,11 +7,45 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use crate::config::RETENTION_DAYS;
 pub use crate::config::get_emoji_dir;
 
+pub fn get_user_home_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let trimmed = profile.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    PathBuf::from(".")
+}
+
 pub fn get_app_root_dir() -> PathBuf {
-    let base = std::env::var("HOME")
+    #[cfg(target_os = "macos")]
+    let base = get_user_home_dir().join("Library/Application Support/kr.me.deskon.dtok");
+
+    #[cfg(target_os = "windows")]
+    let base = std::env::var("APPDATA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("Library/Application Support/kr.me.deskon.dtok");
+        .unwrap_or_else(|| get_user_home_dir().join("AppData").join("Roaming"))
+        .join("kr.me.deskon.dtok");
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| get_user_home_dir().join(".local").join("share"))
+        .join("kr.me.deskon.dtok");
+
     let _ = fs::create_dir_all(&base);
     base
 }
@@ -207,14 +241,13 @@ pub fn get_default_backup_dir() -> PathBuf {
 
 pub fn expand_tilde_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return get_user_home_dir().join(rest);
     } else if trimmed == "~" {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home);
-        }
+        return get_user_home_dir();
     }
     PathBuf::from(trimmed)
 }

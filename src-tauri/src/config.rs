@@ -594,11 +594,18 @@ pub fn get_emoji_dir() -> PathBuf {
         }
     }
 
-    // 2. 배포 번들 (.app 실행 시: d-tok.app/Contents/MacOS/d-tok -> ../Resources/emojis)
+    // 2. 배포 번들 (macOS .app, Windows 설치 폴더, Linux 번들 등)
     if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(macos_dir) = exe_path.parent() {
-            for rel in ["../Resources/_up_/emojis", "../Resources/emojis"] {
-                let res_emojis = macos_dir.join(rel);
+        if let Some(exe_dir) = exe_path.parent() {
+            for rel in [
+                "../Resources/_up_/emojis",
+                "../Resources/emojis",
+                "_up_/emojis",
+                "emojis",
+                "resources/_up_/emojis",
+                "resources/emojis",
+            ] {
+                let res_emojis = exe_dir.join(rel);
                 if res_emojis.exists() {
                     return res_emojis;
                 }

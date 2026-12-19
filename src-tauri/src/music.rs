@@ -1,11 +1,12 @@
+#[cfg(target_os = "macos")]
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
-use crate::storage::{
-    MusicLibrarySnapshot, MusicPlaylistItem, MusicTrackItem, clear_music_library,
-    load_music_library, save_music_library,
-};
+use crate::storage::{MusicLibrarySnapshot, clear_music_library, load_music_library};
+#[cfg(target_os = "macos")]
+use crate::storage::{MusicPlaylistItem, MusicTrackItem, save_music_library};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MusicLibraryStatus {
@@ -52,6 +53,7 @@ pub fn clear_apple_music_library() -> Result<MusicLibraryStatus, String> {
     Ok(MusicLibraryStatus::empty())
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Deserialize)]
 struct RawJxaLibrary {
     #[serde(default)]
@@ -61,6 +63,7 @@ struct RawJxaLibrary {
 }
 
 // 고정된 읽기 전용 JXA 스크립트: 오직 사용자가 UI에서 수동 동기화 버튼을 클릭할 때만 실행된다.
+#[cfg(target_os = "macos")]
 const READ_ONLY_MUSIC_JXA: &str = r#"
 (() => {
   const Music = Application("Music");
@@ -135,6 +138,7 @@ const READ_ONLY_MUSIC_JXA: &str = r#"
 })();
 "#;
 
+#[cfg(target_os = "macos")]
 pub fn sync_apple_music_library() -> Result<MusicLibraryStatus, String> {
     let output = Command::new("osascript")
         .args(["-l", "JavaScript", "-e", READ_ONLY_MUSIC_JXA])
@@ -175,4 +179,9 @@ pub fn sync_apple_music_library() -> Result<MusicLibraryStatus, String> {
 
     save_music_library(&snapshot)?;
     Ok(MusicLibraryStatus::from_snapshot(&snapshot))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn sync_apple_music_library() -> Result<MusicLibraryStatus, String> {
+    Err("Apple Music 보관함 수동 동기화는 macOS 전용 기능입니다.".to_string())
 }

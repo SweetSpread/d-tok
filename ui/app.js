@@ -26,6 +26,7 @@
   const emojiMap = new Map();
   let hasBackup = false;
   let lastBackupDate = null;
+  let appPlatform = "macos";
   let isThinking = false;
   let bubbleTimer = null;
   let statusResetTimer = null;
@@ -1817,7 +1818,8 @@
         try {
           const openedPath = await invoke("open_backup_dir");
           const latestInfo = await invoke("get_backup_info").catch(() => null);
-          renderBackupInfo(latestInfo, "Finder에서 폴더를 열었습니다");
+          const openerLabel = appPlatform === "windows" ? "탐색기" : (appPlatform === "macos" ? "Finder" : "파일 관리자");
+          renderBackupInfo(latestInfo, `${openerLabel}에서 폴더를 열었습니다`);
           setTemporaryStatus(`📂 백업 폴더 열기: ${openedPath}`, 3000);
         } catch (err) {
           renderBackupInfo(null, String(err), true);
@@ -2069,6 +2071,12 @@
       applyThemeVisual(config?.theme || "warm-paper");
       hasBackup = initData.has_backup;
       lastBackupDate = initData.last_backup_date || null;
+      appPlatform = initData.platform || "macos";
+      if (appPlatform !== "macos") {
+        const musicGroup = document.querySelector(".music-sync-group");
+        if (musicGroup) musicGroup.classList.add("hidden");
+        if (btnOpenBackupDir) btnOpenBackupDir.title = "현재 백업 폴더 열기";
+      }
       allEmojis = initData.all_emojis || [];
 
       for (const e of allEmojis) {
