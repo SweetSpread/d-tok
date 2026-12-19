@@ -541,6 +541,8 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default)]
     pub custom_themes: Vec<CustomTheme>,
+    #[serde(default)]
+    pub backup_dir: String,
     #[serde(default = "default_temperature")]
     pub temperature: f64,
     #[serde(default = "default_top_p")]
@@ -563,6 +565,7 @@ impl Default for AppConfig {
             active_provider: "cloud".to_string(),
             theme: default_theme(),
             custom_themes: Vec::new(),
+            backup_dir: String::new(),
             temperature: default_temperature(),
             top_p: default_top_p(),
             min_p: default_min_p(),

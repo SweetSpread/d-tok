@@ -1498,12 +1498,40 @@ html, body {
   font-weight: 500;
 }
 
-.music-sync-group {
+.music-sync-group,
+.backup-manage-group {
   background-color: var(--surface-1);
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   padding: 10px 12px;
   gap: 6px;
+}
+
+.backup-path-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.backup-path-input {
+  flex-grow: 1;
+  min-width: 0;
+  height: 28px;
+  background-color: var(--input-bg);
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-primary);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.backup-path-input:focus {
+  border-color: var(--accent-border);
+  background-color: var(--input-focus-bg);
 }
 
 .music-sync-actions {

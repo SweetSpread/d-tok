@@ -23,9 +23,10 @@ use crate::music::{
     sync_apple_music_library,
 };
 use crate::storage::{
-    ChatMessage, UserProfile, append_chat_log, create_chat_backup, has_chat_backup,
-    init_start_time, is_lora_starred, load_chat_log, load_profile, save_shutdown_time,
-    toggle_lora_sample, update_chat_log_emotion, update_lora_sample_emotion,
+    BackupInfo, ChatMessage, UserProfile, append_chat_log, create_chat_backup, expand_tilde_path,
+    get_backup_dir, get_backup_info as fetch_backup_info, init_start_time, is_lora_starred,
+    load_chat_log, load_profile, save_shutdown_time, toggle_lora_sample, update_chat_log_emotion,
+    update_lora_sample_emotion,
 };
 use crate::timers::{start_background_timers, touch_activity};
 
@@ -42,6 +43,7 @@ pub struct InitialData {
     pub chat_history: Vec<ChatMessage>,
     pub total_chat_count: usize,
     pub has_backup: bool,
+    pub last_backup_date: Option<String>,
     pub had_forgotten: bool,
     pub all_emojis: Vec<EmojiItem>,
     pub default_emotion: String,
@@ -52,7 +54,7 @@ fn get_initial_data() -> InitialData {
     let profile = load_profile();
     let config = load_config();
     let (logs, had_forgotten) = load_chat_log();
-    let has_backup = has_chat_backup();
+    let backup_info = fetch_backup_info();
     let total_chat_count = logs.len();
 
     let start_idx = if total_chat_count > MAX_RENDER_BUBBLES {
@@ -68,7 +70,8 @@ fn get_initial_data() -> InitialData {
         config,
         chat_history,
         total_chat_count,
-        has_backup,
+        has_backup: backup_info.has_backup,
+        last_backup_date: backup_info.last_backup_date,
         had_forgotten,
         all_emojis,
         default_emotion: "grinning_face".to_string(),
@@ -184,9 +187,121 @@ fn toggle_provider() -> AppConfig {
     cfg
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreateBackupResponse {
+    pub filename: String,
+    pub backup_info: BackupInfo,
+}
+
 #[tauri::command]
-fn create_backup() -> Result<String, String> {
-    create_chat_backup()
+fn create_backup() -> Result<CreateBackupResponse, String> {
+    let filename = create_chat_backup()?;
+    let backup_info = fetch_backup_info();
+    Ok(CreateBackupResponse {
+        filename,
+        backup_info,
+    })
+}
+
+#[tauri::command]
+fn get_backup_info() -> BackupInfo {
+    fetch_backup_info()
+}
+
+#[tauri::command]
+fn set_backup_dir(dir: String) -> Result<BackupInfo, String> {
+    let trimmed = dir.trim();
+    let mut cfg = load_config();
+    if trimmed.is_empty() {
+        cfg.backup_dir = String::new();
+        save_config(&cfg);
+        return Ok(fetch_backup_info());
+    }
+
+    let expanded = expand_tilde_path(trimmed);
+    if expanded == crate::storage::get_default_backup_dir() {
+        cfg.backup_dir = String::new();
+        save_config(&cfg);
+        return Ok(fetch_backup_info());
+    }
+    std::fs::create_dir_all(&expanded).map_err(|e| {
+        format!(
+            "백업 폴더를 생성/접근할 수 없습니다 ({}): {}",
+            expanded.display(),
+            e
+        )
+    })?;
+    if !expanded.is_dir() {
+        return Err("선택한 경로가 폴더가 아닙니다.".to_string());
+    }
+
+    cfg.backup_dir = expanded.to_string_lossy().to_string();
+    save_config(&cfg);
+    Ok(fetch_backup_info())
+}
+
+#[tauri::command]
+async fn pick_backup_dir() -> Result<Option<BackupInfo>, String> {
+    let picked = tokio::task::spawn_blocking(|| -> Result<Option<String>, String> {
+        let output = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                r#"POSIX path of (choose folder with prompt "d-tok 대화 백업 폴더를 선택하세요")"#,
+            ])
+            .output()
+            .map_err(|e| format!("폴더 선택 창을 열지 못했습니다: {}", e))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("-128") || stderr.to_lowercase().contains("user canceled") {
+                return Ok(None);
+            }
+            return Err(format!("폴더 선택 오류: {}", stderr.trim()));
+        }
+
+        let path = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if path.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(path))
+        }
+    })
+    .await
+    .map_err(|e| format!("폴더 선택 작업 오류: {}", e))??;
+
+    match picked {
+        Some(path) => set_backup_dir(path).map(Some),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn open_backup_dir() -> Result<String, String> {
+    let dir = get_backup_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("백업 폴더를 열 수 없습니다: {}", e))?;
+
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("Finder에서 폴더를 열지 못했습니다: {}", e))?;
+
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("탐색기에서 폴더를 열지 못했습니다: {}", e))?;
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    std::process::Command::new("xdg-open")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| format!("파일 관리자에서 폴더를 열지 못했습니다: {}", e))?;
+
+    Ok(dir.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -282,6 +397,8 @@ pub struct SettingsPayload {
     pub theme: String,
     #[serde(default)]
     pub custom_themes: Vec<CustomTheme>,
+    #[serde(default)]
+    pub backup_dir: String,
     #[serde(default = "crate::config::default_temperature")]
     pub temperature: f64,
     #[serde(default = "crate::config::default_top_p")]
@@ -326,6 +443,7 @@ fn get_settings() -> SettingsPayload {
         active_provider: cfg.active_provider,
         theme: resolved_theme,
         custom_themes: cfg.custom_themes,
+        backup_dir: cfg.backup_dir,
         temperature: sanitize_temperature(cfg.temperature),
         top_p: sanitize_top_p(cfg.top_p),
         min_p: sanitize_min_p(cfg.min_p),
@@ -504,6 +622,17 @@ fn save_settings(settings: SettingsPayload) -> AppConfig {
         .collect();
     cfg.custom_themes = cleaned_custom_themes;
     cfg.theme = sanitize_theme_with_custom(&settings.theme, &cfg.custom_themes);
+    let trimmed_backup = settings.backup_dir.trim();
+    if trimmed_backup.is_empty() {
+        cfg.backup_dir = String::new();
+    } else {
+        let expanded = expand_tilde_path(trimmed_backup);
+        if expanded == crate::storage::get_default_backup_dir() {
+            cfg.backup_dir = String::new();
+        } else if std::fs::create_dir_all(&expanded).is_ok() && expanded.is_dir() {
+            cfg.backup_dir = expanded.to_string_lossy().to_string();
+        }
+    }
     cfg.temperature = sanitize_temperature(settings.temperature);
     cfg.top_p = sanitize_top_p(settings.top_p);
     cfg.min_p = sanitize_min_p(settings.min_p);
@@ -606,6 +735,10 @@ pub fn run() {
             trigger_alarm_turn,
             toggle_provider,
             create_backup,
+            get_backup_info,
+            set_backup_dir,
+            pick_backup_dir,
+            open_backup_dir,
             check_lora_starred,
             toggle_lora,
             update_message_emotion,

@@ -191,24 +191,111 @@ pub fn get_chat_log_path() -> PathBuf {
     get_data_dir().join("dtok_chat_log.json")
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub backup_dir: String,
+    pub custom_backup_dir: String,
+    pub default_backup_dir: String,
+    pub has_backup: bool,
+    pub backup_count: usize,
+    pub last_backup_date: Option<String>,
+}
+
+pub fn get_default_backup_dir() -> PathBuf {
+    get_data_dir().join("backups")
+}
+
+pub fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    } else if trimmed == "~" {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
 pub fn get_backup_dir() -> PathBuf {
-    let dir = get_data_dir().join("backups");
+    let cfg = crate::config::load_config();
+    let custom = cfg.backup_dir.trim();
+    if !custom.is_empty() {
+        let custom_path = expand_tilde_path(custom);
+        if fs::create_dir_all(&custom_path).is_ok() {
+            return custom_path;
+        }
+    }
+    let dir = get_default_backup_dir();
     let _ = fs::create_dir_all(&dir);
     dir
 }
 
-pub fn has_chat_backup() -> bool {
-    let dir = get_backup_dir();
-    if let Ok(entries) = fs::read_dir(&dir) {
+fn parse_backup_filename_timestamp(name: &str) -> Option<NaiveDateTime> {
+    let stem = name.strip_prefix("dtok_chat_log_")?.strip_suffix(".json")?;
+    NaiveDateTime::parse_from_str(stem, "%Y%m%d_%H%M%S").ok()
+}
+
+pub fn get_backup_info() -> BackupInfo {
+    let cfg = crate::config::load_config();
+    let default_dir = get_default_backup_dir();
+    let active_dir = get_backup_dir();
+
+    let mut count = 0usize;
+    let mut latest_ts: Option<i64> = None;
+    let mut latest_date_str: Option<String> = None;
+
+    if let Ok(entries) = fs::read_dir(&active_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if name_str.starts_with("dtok_chat_log") && name_str.ends_with(".json") {
-                return true;
+            if !(name_str.starts_with("dtok_chat_log") && name_str.ends_with(".json")) {
+                continue;
+            }
+            count += 1;
+
+            let candidate: Option<(i64, String)> =
+                if let Some(naive) = parse_backup_filename_timestamp(&name_str) {
+                    let ts = naive
+                        .and_local_timezone(Local)
+                        .single()
+                        .map(|dt| dt.timestamp())
+                        .unwrap_or_else(|| naive.and_utc().timestamp());
+                    Some((ts, naive.format("%y.%m.%d").to_string()))
+                } else if let Ok(meta) = entry.metadata() {
+                    if let Ok(modified) = meta.modified() {
+                        let dt: DateTime<Local> = DateTime::from(modified);
+                        Some((dt.timestamp(), dt.format("%y.%m.%d").to_string()))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+            if let Some((ts, formatted)) = candidate {
+                if latest_ts.map(|cur| ts > cur).unwrap_or(true) {
+                    latest_ts = Some(ts);
+                    latest_date_str = Some(formatted);
+                }
             }
         }
     }
-    false
+
+    BackupInfo {
+        backup_dir: active_dir.to_string_lossy().to_string(),
+        custom_backup_dir: cfg.backup_dir.trim().to_string(),
+        default_backup_dir: default_dir.to_string_lossy().to_string(),
+        has_backup: count > 0,
+        backup_count: count,
+        last_backup_date: latest_date_str,
+    }
+}
+
+pub fn has_chat_backup() -> bool {
+    get_backup_info().has_backup
 }
 
 pub fn create_chat_backup() -> Result<String, String> {
@@ -902,6 +989,14 @@ mod music_tests {
         assert!(is_music_related_text("Apple Music 보관함 확인"));
         assert!(!is_music_related_text("오늘 저녁 뭐 먹지?"));
         assert!(!is_music_related_text("5분 뒤에 알람 맞춰줘"));
+    }
+
+    #[test]
+    fn test_parse_backup_filename_timestamp() {
+        let parsed = parse_backup_filename_timestamp("dtok_chat_log_20261219_143022.json");
+        assert!(parsed.is_some());
+        assert_eq!(parsed.unwrap().format("%y.%m.%d").to_string(), "26.12.19");
+        assert!(parse_backup_filename_timestamp("dtok_chat_log.json").is_none());
     }
 }
 

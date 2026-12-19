@@ -25,6 +25,7 @@
   let allEmojis = [];
   const emojiMap = new Map();
   let hasBackup = false;
+  let lastBackupDate = null;
   let isThinking = false;
   let bubbleTimer = null;
   let statusResetTimer = null;
@@ -105,6 +106,12 @@
   const btnClearAppleMusic = document.getElementById("btn-clear-apple-music");
   const musicSyncStatus = document.getElementById("music-sync-status");
   const musicSyncPlaylists = document.getElementById("music-sync-playlists");
+  const btnOpenBackupDir = document.getElementById("btn-open-backup-dir");
+  const btnPickBackupDir = document.getElementById("btn-pick-backup-dir");
+  const cfgBackupDir = document.getElementById("cfg-backup-dir");
+  const btnApplyBackupDir = document.getElementById("btn-apply-backup-dir");
+  const btnResetBackupDir = document.getElementById("btn-reset-backup-dir");
+  const backupInfoStatus = document.getElementById("backup-info-status");
   let samplingDebounceTimer = null;
   let samplingBadgeTimer = null;
   let currentTheme = "warm-paper";
@@ -232,8 +239,11 @@
   }
 
   function getDefaultStatusText() {
+    if (hasBackup && lastBackupDate) {
+      return `온라인 · 마지막 백업일(${lastBackupDate})`;
+    }
     if (hasBackup) {
-      return "온라인 · 백업됨 (영구 보관)";
+      return "온라인 · 백업됨";
     }
     return "온라인 · 최근 20일 대화 보관";
   }
@@ -1017,6 +1027,45 @@
     }, delayMs);
   }
 
+  function renderBackupInfo(info, customMessage = null, isError = false) {
+    if (info) {
+      hasBackup = Boolean(info.has_backup);
+      lastBackupDate = info.last_backup_date || null;
+      if (config) config.backup_dir = info.custom_backup_dir || "";
+      if (cfgBackupDir) {
+        cfgBackupDir.value = info.backup_dir || "";
+        cfgBackupDir.title = info.backup_dir || "";
+      }
+      if (!isThinking && !statusResetTimer) {
+        statusLabel.textContent = getDefaultStatusText();
+      }
+    }
+
+    if (!backupInfoStatus) return;
+    backupInfoStatus.classList.remove("ok", "error");
+
+    if (isError) {
+      backupInfoStatus.classList.add("error");
+      backupInfoStatus.textContent = customMessage || "백업 폴더 설정 오류";
+      return;
+    }
+
+    const prefix = customMessage ? `${customMessage} · ` : "";
+    if (info && info.has_backup) {
+      backupInfoStatus.classList.add("ok");
+      const dateText = info.last_backup_date
+        ? `마지막 백업일(${info.last_backup_date})`
+        : "백업됨";
+      backupInfoStatus.textContent = `${prefix}${dateText} · 파일 ${info.backup_count}개`;
+    } else if (info) {
+      if (customMessage) backupInfoStatus.classList.add("ok");
+      backupInfoStatus.textContent = `${prefix}이 폴더에 저장된 백업 파일이 아직 없습니다.`;
+    } else if (customMessage) {
+      backupInfoStatus.classList.add("ok");
+      backupInfoStatus.textContent = customMessage;
+    }
+  }
+
   function renderMusicLibraryStatus(status, customMessage = null, isError = false) {
     if (!musicSyncStatus) return;
     musicSyncStatus.classList.remove("error", "ok");
@@ -1160,6 +1209,14 @@
         renderMusicLibraryStatus(null);
       }
 
+      // Backup directory & status
+      try {
+        const backupInfo = await invoke("get_backup_info");
+        renderBackupInfo(backupInfo);
+      } catch (e) {
+        renderBackupInfo(null, "백업 정보를 불러오지 못했습니다.", true);
+      }
+
       // Gemini
       cfgGeminiKey.value = data.gemini_api_key || "";
       cfgGeminiKey.type = "password";
@@ -1232,6 +1289,7 @@
       active_provider: activeProvider,
       theme: currentTheme || "warm-paper",
       custom_themes: currentCustomThemes,
+      backup_dir: cfgBackupDir ? cfgBackupDir.value.trim() : (config?.backup_dir || ""),
       temperature: cfgTemperatureNum ? clampTemperature(cfgTemperatureNum.value) : 0.7,
       top_p: cfgTopPNum ? clampTopP(cfgTopPNum.value) : 0.9,
       min_p: cfgMinPNum ? clampMinP(cfgMinPNum.value) : 0.05,
@@ -1259,6 +1317,10 @@
       const updatedCfg = await invoke("save_settings", { settings: payload });
       config = updatedCfg;
       refreshProviderButton();
+      try {
+        const latestBackup = await invoke("get_backup_info");
+        renderBackupInfo(latestBackup);
+      } catch (_) {}
       closeSettingsModal();
       setTemporaryStatus("설정이 저장 및 즉시 적용되었습니다", 3500);
     } catch (err) {
@@ -1520,8 +1582,13 @@
 
     backupBtn.addEventListener("click", async () => {
       try {
-        const filename = await invoke("create_backup");
-        hasBackup = true;
+        const res = await invoke("create_backup");
+        const filename = typeof res === "string" ? res : res.filename;
+        if (res && res.backup_info) {
+          renderBackupInfo(res.backup_info);
+        } else {
+          hasBackup = true;
+        }
         setTemporaryStatus(`백업 완료 (${filename})`, 3500);
         appendSystemNotice(`대화 기록이 백업되었습니다 (${filename})`);
       } catch (err) {
@@ -1745,6 +1812,65 @@
       });
     }
 
+    if (btnOpenBackupDir) {
+      btnOpenBackupDir.addEventListener("click", async () => {
+        try {
+          const openedPath = await invoke("open_backup_dir");
+          const latestInfo = await invoke("get_backup_info").catch(() => null);
+          renderBackupInfo(latestInfo, "Finder에서 폴더를 열었습니다");
+          setTemporaryStatus(`📂 백업 폴더 열기: ${openedPath}`, 3000);
+        } catch (err) {
+          renderBackupInfo(null, String(err), true);
+        }
+      });
+    }
+
+    if (btnPickBackupDir) {
+      btnPickBackupDir.addEventListener("click", async () => {
+        btnPickBackupDir.disabled = true;
+        try {
+          const updatedInfo = await invoke("pick_backup_dir");
+          if (updatedInfo) {
+            renderBackupInfo(updatedInfo, "백업 폴더 변경 완료");
+            statusLabel.textContent = getDefaultStatusText();
+            setTemporaryStatus("📁 백업 폴더가 변경되었습니다", 3000);
+          }
+        } catch (err) {
+          renderBackupInfo(null, String(err), true);
+        } finally {
+          btnPickBackupDir.disabled = false;
+        }
+      });
+    }
+
+    if (btnApplyBackupDir && cfgBackupDir) {
+      btnApplyBackupDir.addEventListener("click", async () => {
+        try {
+          const updatedInfo = await invoke("set_backup_dir", {
+            dir: cfgBackupDir.value.trim(),
+          });
+          renderBackupInfo(updatedInfo, "백업 폴더 적용 완료");
+          statusLabel.textContent = getDefaultStatusText();
+          setTemporaryStatus("💾 백업 폴더가 적용되었습니다", 3000);
+        } catch (err) {
+          renderBackupInfo(null, String(err), true);
+        }
+      });
+    }
+
+    if (btnResetBackupDir) {
+      btnResetBackupDir.addEventListener("click", async () => {
+        try {
+          const updatedInfo = await invoke("set_backup_dir", { dir: "" });
+          renderBackupInfo(updatedInfo, "기본 경로로 복원됨");
+          statusLabel.textContent = getDefaultStatusText();
+          setTemporaryStatus("💾 기본 백업 경로로 복원되었습니다", 3000);
+        } catch (err) {
+          renderBackupInfo(null, String(err), true);
+        }
+      });
+    }
+
     localPresetSelect.addEventListener("change", (e) => {
       const val = e.target.value;
       if (val.startsWith("custom:")) {
@@ -1942,6 +2068,7 @@
       currentCustomThemes = config?.custom_themes || [];
       applyThemeVisual(config?.theme || "warm-paper");
       hasBackup = initData.has_backup;
+      lastBackupDate = initData.last_backup_date || null;
       allEmojis = initData.all_emojis || [];
 
       for (const e of allEmojis) {
