@@ -3,6 +3,7 @@ name: Post Release to Bluesky
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 jobs:
   post-to-bluesky:
@@ -12,12 +13,24 @@ jobs:
         env:
           BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
           BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           REPO_NAME: ${{ github.event.repository.name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           RELEASE_NAME: ${{ github.event.release.name }}
           RELEASE_URL: ${{ github.event.release.html_url }}
         run: |
           set -euo pipefail
+
+          # 수동 실행(workflow_dispatch) 시 최신 발행된 릴리즈 정보를 자동 조회
+          if [ -z "${RELEASE_URL}" ]; then
+            LATEST=$(curl -sSf -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest")
+            RELEASE_TAG=$(echo "$LATEST" | jq -r '.tag_name')
+            RELEASE_NAME=$(echo "$LATEST" | jq -r '.name // .tag_name')
+            RELEASE_URL=$(echo "$LATEST" | jq -r '.html_url')
+          fi
 
           # 1. 세션(액세스 토큰, DID) 발급
           HANDLE="${BSKY_HANDLE#@}"
