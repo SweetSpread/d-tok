@@ -45,6 +45,10 @@ cargo tauri build --bundles app
   ~/Library/Application Support/kr.me.deskon.dtok/
   ```
 
+## 변경 이력
+
+주요 변경 사항은 [CHANGELOG.md](./CHANGELOG.md)에서 확인할 수 있습니다.
+
 ## 라이선스
 
 - 소스 코드: [MIT License](./LICENSE)
