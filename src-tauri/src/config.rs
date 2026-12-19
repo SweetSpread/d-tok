@@ -535,6 +535,45 @@ pub fn sanitize_min_p(val: f64) -> f64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebhookConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub endpoint_url: String,
+    #[serde(default = "default_webhook_visibility")]
+    pub visibility: String,
+    #[serde(default)]
+    pub tone_prompt: String,
+}
+
+fn default_webhook_visibility() -> String {
+    "private".to_string()
+}
+
+pub fn sanitize_webhook_visibility(val: &str) -> String {
+    if val.trim().eq_ignore_ascii_case("public") {
+        "public".to_string()
+    } else {
+        "private".to_string()
+    }
+}
+
+pub fn sanitize_webhook_tone_prompt(val: &str) -> String {
+    val.trim().chars().take(600).collect()
+}
+
+impl Default for WebhookConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            endpoint_url: String::new(),
+            visibility: default_webhook_visibility(),
+            tone_prompt: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub active_provider: String, // "gemini" / "cloud", "openai", "claude", "local"
     #[serde(default = "default_theme")]
@@ -543,6 +582,8 @@ pub struct AppConfig {
     pub custom_themes: Vec<CustomTheme>,
     #[serde(default)]
     pub backup_dir: String,
+    #[serde(default)]
+    pub webhook: WebhookConfig,
     #[serde(default = "default_temperature")]
     pub temperature: f64,
     #[serde(default = "default_top_p")]
@@ -566,6 +607,7 @@ impl Default for AppConfig {
             theme: default_theme(),
             custom_themes: Vec::new(),
             backup_dir: String::new(),
+            webhook: WebhookConfig::default(),
             temperature: default_temperature(),
             top_p: default_top_p(),
             min_p: default_min_p(),
@@ -964,6 +1006,8 @@ mod tests {
         let legacy_json = r#"{"active_provider":"cloud"}"#;
         let cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(cfg.theme, "warm-paper");
+        assert!(!cfg.webhook.enabled);
+        assert_eq!(cfg.webhook.visibility, "private");
         assert_eq!(cfg.temperature, default_temperature());
         assert_eq!(cfg.top_p, default_top_p());
         assert_eq!(cfg.min_p, default_min_p());

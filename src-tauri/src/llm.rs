@@ -1,6 +1,7 @@
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 use crate::config::{
     AppConfig, ClaudeConfig, CloudConfig, LocalConfig, OpenAiConfig, get_anthropic_api_key,
@@ -15,6 +16,10 @@ use crate::storage::{
     format_memo_for_prompt, format_music_library_for_prompt, is_music_related_text, load_alarms,
     load_conversation_context, load_memo_items, load_profile, save_alarms,
     save_conversation_context, save_memo_items, save_profile,
+};
+use crate::webhook::{
+    PendingSessionWindow, build_candidate_event, build_webhook_detection_prompt_block,
+    get_pending_session_window, mark_proposed_up_to, record_session_exchange, resolve_active_model,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -115,6 +120,7 @@ pub async fn execute_chat_turn(
     is_idle: bool,
     is_greeting: bool,
     alarm_task: Option<&str>,
+    app: Option<AppHandle>,
 ) -> LlmResult {
     let cfg = load_config();
     let provider = cfg.active_provider.clone();
@@ -421,8 +427,18 @@ pub async fn execute_chat_turn(
         save_alarms(&alarms);
     }
 
-    // Run memo & rolling context summary extraction in background on successful user turns
+    // Run memo, rolling context summary & (optional) session webhook moment detection in background
     if !is_error && !is_idle && !is_greeting && alarm_task.is_none() && !recent_history.is_empty() {
+        if let Some(u_msg) = last_user_msg {
+            record_session_exchange(u_msg, &reply);
+        }
+
+        let pending_window = if cfg.webhook.enabled && !cfg.webhook.endpoint_url.trim().is_empty() {
+            get_pending_session_window()
+        } else {
+            None
+        };
+
         let mut mem_history = recent_history;
         mem_history.push(ChatCompletionMessage {
             role: "assistant".to_string(),
@@ -431,7 +447,8 @@ pub async fn execute_chat_turn(
         let cfg_clone = cfg.clone();
         let prov_clone = provider.clone();
         tauri::async_runtime::spawn(async move {
-            update_memo_in_background(cfg_clone, prov_clone, mem_history).await;
+            update_memo_in_background(cfg_clone, prov_clone, mem_history, app, pending_window)
+                .await;
         });
     }
 
@@ -1119,17 +1136,31 @@ struct MemoAction {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawWebhookMoment {
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    turn_count: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
 struct BackgroundMemoryUpdate {
     #[serde(default)]
     memo_actions: Vec<MemoAction>,
     #[serde(default)]
     context_summary: Option<String>,
+    #[serde(default)]
+    webhook_moment: Option<RawWebhookMoment>,
 }
 
 async fn update_memo_in_background(
     cfg: crate::config::AppConfig,
     provider: String,
     history: Vec<ChatCompletionMessage>,
+    app: Option<AppHandle>,
+    pending_window: Option<PendingSessionWindow>,
 ) {
     let mut items = load_memo_items();
     let existing_ctx = load_conversation_context();
@@ -1150,9 +1181,23 @@ async fn update_memo_in_background(
         existing_ctx.summary.trim()
     };
 
+    let (json_shape, webhook_block) = match pending_window.as_ref() {
+        Some(win) => (
+            r#"{"memo_actions": [...], "context_summary": "...", "webhook_moment": null 또는 {...}}"#,
+            format!(
+                "\n\n{}",
+                build_webhook_detection_prompt_block(win, &cfg.webhook.tone_prompt)
+            ),
+        ),
+        None => (
+            r#"{"memo_actions": [...], "context_summary": "..."}"#,
+            String::new(),
+        ),
+    };
+
     let update_prompt = format!(
         "현재 기억 목록, 직전 대화 흐름 요약, 방금 나눈 대화를 비교해서 아래 형식의 순수 JSON 객체 하나만 반환해라.\n\
-         {{\"memo_actions\": [...], \"context_summary\": \"...\"}}\n\n\
+         {}\n\n\
          [1. memo_actions 규칙 (장기 성향·취향·습관)]\n\
          - 새로운 성향·취향·습관이 보이면 {{\"action\": \"add\", \"fact\": \"...\"}} (반드시 \"~인 것 같음\", \"~하는 편일지도 모름\" 형태).\n\
          - 일회성 알람·타이머 요청은 기록하지 마라.\n\
@@ -1163,14 +1208,14 @@ async fn update_memo_in_background(
          [2. context_summary 규칙 (단기/중기 진행 맥락 요약)]\n\
          - 현재 진행 중인 작업, 방금 나눈 구체적 화제, 합의/결정 사항, 사용자가 알려준 현재 상황(예: 특정 도구나 작업 상태)을 3~6줄 개조식(`- ...`)으로 간결하게 최신화해라.\n\
          - 기존 요약 중 여전히 유효한 맥락은 유지하고, 방금 대화에서 새 사실이 나왔으면 반영하며, 완전히 끝난 오래된 잡담만 정리해라.\n\
-         - 총 400자 이내로 핵심만 명확하게 유지해라.\n\n\
+         - 총 400자 이내로 핵심만 명확하게 유지해라.{}\n\n\
          [현재 장기 기억 목록]\n\
          {}\n\n\
          [기존 대화 흐름 요약]\n\
          {}\n\n\
          [방금 나눈 대화]\n\
          {}",
-        current_json, prev_summary, recent_chat
+        json_shape, webhook_block, current_json, prev_summary, recent_chat
     );
 
     let client = reqwest::Client::builder()
@@ -1286,17 +1331,41 @@ async fn update_memo_in_background(
     if let Some(raw) = res_text {
         let mut parsed_actions: Vec<MemoAction> = Vec::new();
         let mut parsed_summary: Option<String> = None;
+        let mut parsed_moment: Option<RawWebhookMoment> = None;
 
         if let Some(json_obj) = extract_json_object(&raw) {
             if let Ok(update) = serde_json::from_str::<BackgroundMemoryUpdate>(&json_obj) {
                 parsed_actions = update.memo_actions;
                 parsed_summary = update.context_summary;
+                parsed_moment = update.webhook_moment;
             }
         }
-        if parsed_actions.is_empty() && parsed_summary.is_none() {
+        if parsed_actions.is_empty() && parsed_summary.is_none() && parsed_moment.is_none() {
             if let Some(json_arr) = extract_json_array(&raw) {
                 if let Ok(actions) = serde_json::from_str::<Vec<MemoAction>>(&json_arr) {
                     parsed_actions = actions;
+                }
+            }
+        }
+
+        if let (Some(app_handle), Some(win), Some(moment)) = (app, pending_window, parsed_moment) {
+            if let Some(reason) = moment.reason.as_deref() {
+                let category = moment.category.as_deref().unwrap_or("thought");
+                let speaker_nick = load_profile().nickname;
+                let active_model = resolve_active_model(&cfg, &provider);
+                if let Some(candidate) = build_candidate_event(
+                    &win,
+                    category,
+                    reason,
+                    moment.turn_count,
+                    &cfg.webhook.visibility,
+                    &speaker_nick,
+                    &provider,
+                    &active_model,
+                    &cfg.webhook.tone_prompt,
+                ) {
+                    mark_proposed_up_to(win.end_idx);
+                    let _ = app_handle.emit("dtok://webhook-candidate", candidate);
                 }
             }
         }

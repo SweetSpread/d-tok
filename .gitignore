@@ -6,6 +6,7 @@ node_modules/
 !.env.example
 .DS_Store
 data/
+doc/
 python-d-tok/
 __pycache__/
 *.pyc

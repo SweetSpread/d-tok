@@ -60,6 +60,19 @@
       </div>
     </div>
 
+    <!-- 글감 포착 원클릭 전송 배너 (외부 연동 ON + 시그널 포착 시 표시) -->
+    <div id="webhook-capture-bar" class="webhook-capture-bar hidden">
+      <div class="webhook-capture-info">
+        <span class="webhook-capture-badge">✨ 글감 포착</span>
+        <span id="webhook-capture-text" class="webhook-capture-text"></span>
+      </div>
+      <div class="webhook-capture-actions">
+        <button type="button" id="btn-webhook-visibility" class="btn btn-secondary btn-sm webhook-vis-btn" title="클릭하여 공개 범위 전환 (비공개/공개)">🔒비공개</button>
+        <button type="button" id="btn-webhook-send" class="btn btn-primary btn-sm">전송</button>
+        <button type="button" id="btn-webhook-dismiss" class="btn btn-secondary btn-sm" title="무시">✕</button>
+      </div>
+    </div>
+
     <!-- 하단 입력 영역 -->
     <div class="chat-input-wrapper">
       <textarea id="chat-input" class="chat-input" rows="1" placeholder="아무 말이나 걸기 (Enter 전송, Shift+Enter 줄바꿈)"></textarea>
@@ -275,6 +288,39 @@
           </div>
           <div id="backup-info-status" class="music-sync-status">백업 상태를 불러오는 중...</div>
           <div class="temperature-hint">설정한 폴더에 대화 기록 스냅샷(dtok_chat_log_*.json)이 저장되며, 언제든 폴더를 열어 직접 관리할 수 있습니다.</div>
+        </div>
+
+        <!-- 외부 연동 (Webhook / 로컬 인박스) -->
+        <div class="setting-group webhook-group">
+          <div class="sampling-title-row">
+            <label class="setting-label" for="cfg-webhook-enabled">🔗 외부 연동 (Webhook)</label>
+            <label class="toggle-switch" title="외부 연동 활성화/비활성화">
+              <input type="checkbox" id="cfg-webhook-enabled" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+          <div id="webhook-fields" class="webhook-fields hidden">
+            <div class="form-row">
+              <label>Endpoint URL</label>
+              <div class="backup-path-row">
+                <input type="text" id="cfg-webhook-url" class="backup-path-input" placeholder="http://127.0.0.1:8787/api/inbox" />
+                <button type="button" id="btn-apply-webhook" class="btn btn-secondary btn-sm">적용</button>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>기본 공개 범위 (Visibility)</label>
+              <select id="cfg-webhook-visibility" class="form-select">
+                <option value="private">private (익명화 권장)</option>
+                <option value="public">public</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label for="cfg-webhook-tone-prompt">대화 추출 · 톤 프롬프트 (선택)</label>
+              <textarea id="cfg-webhook-tone-prompt" class="webhook-tone-textarea" rows="3" maxlength="600" placeholder="예: 1인칭 데드팬 AI 관찰자 톤. 감정 표현 없이 사실 위주의 짧은 단문으로 포착·전달."></textarea>
+            </div>
+          </div>
+          <div id="webhook-config-status" class="music-sync-status hidden"></div>
+          <div class="temperature-hint">켜두면 앱 실행 이후 대화에서 흥미로운 순간(반전·삽질·작업 인증·유머)이 포착될 때 원클릭 전송 배너가 표시됩니다.</div>
         </div>
 
         <!-- Cloud Gemini 섹션 -->

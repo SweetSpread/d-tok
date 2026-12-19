@@ -113,11 +113,24 @@
   const btnApplyBackupDir = document.getElementById("btn-apply-backup-dir");
   const btnResetBackupDir = document.getElementById("btn-reset-backup-dir");
   const backupInfoStatus = document.getElementById("backup-info-status");
+  const cfgWebhookEnabled = document.getElementById("cfg-webhook-enabled");
+  const webhookFields = document.getElementById("webhook-fields");
+  const cfgWebhookUrl = document.getElementById("cfg-webhook-url");
+  const btnApplyWebhook = document.getElementById("btn-apply-webhook");
+  const cfgWebhookVisibility = document.getElementById("cfg-webhook-visibility");
+  const cfgWebhookTonePrompt = document.getElementById("cfg-webhook-tone-prompt");
+  const webhookConfigStatus = document.getElementById("webhook-config-status");
+  const webhookCaptureBar = document.getElementById("webhook-capture-bar");
+  const webhookCaptureText = document.getElementById("webhook-capture-text");
+  const btnWebhookVisibility = document.getElementById("btn-webhook-visibility");
+  const btnWebhookSend = document.getElementById("btn-webhook-send");
+  const btnWebhookDismiss = document.getElementById("btn-webhook-dismiss");
   let samplingDebounceTimer = null;
   let samplingBadgeTimer = null;
   let currentTheme = "warm-paper";
   let currentCustomThemes = [];
   let editingCustomThemeId = null;
+  let pendingWebhookCandidate = null;
 
   const BUILTIN_THEMES = [
     { id: "warm-paper", name: "웜 페이퍼", desc: "기본 · 난시 편함", bg: "#F6F3EC", border: "#D8D0C0", text: "#2B2825", accent: "#446A9E", userText: "#FAF8F4", assistant: "#EAE4D9", asstText: "#2B2825" },
@@ -1028,6 +1041,78 @@
     }, delayMs);
   }
 
+  function updateWebhookFieldsVisibility() {
+    if (!webhookFields || !cfgWebhookEnabled) return;
+    if (cfgWebhookEnabled.checked) {
+      webhookFields.classList.remove("hidden");
+    } else {
+      webhookFields.classList.add("hidden");
+    }
+  }
+
+  function setWebhookConfigStatus(message, isError = false) {
+    if (!webhookConfigStatus) return;
+    webhookConfigStatus.classList.remove("hidden", "ok", "error");
+    if (!message) {
+      webhookConfigStatus.classList.add("hidden");
+      webhookConfigStatus.textContent = "";
+      return;
+    }
+    webhookConfigStatus.classList.add(isError ? "error" : "ok");
+    webhookConfigStatus.textContent = message;
+  }
+
+  async function saveWebhookConfigImmediately(statusMsg = null) {
+    const enabled = Boolean(cfgWebhookEnabled && cfgWebhookEnabled.checked);
+    const endpointUrl = cfgWebhookUrl ? cfgWebhookUrl.value.trim() : "";
+    const visibility = cfgWebhookVisibility ? cfgWebhookVisibility.value : "private";
+    const tonePrompt = cfgWebhookTonePrompt ? cfgWebhookTonePrompt.value.trim() : "";
+    try {
+      const updated = await invoke("set_webhook_config", {
+        enabled,
+        endpointUrl,
+        visibility,
+        tonePrompt,
+      });
+      if (config) config.webhook = updated;
+      if (!enabled) {
+        pendingWebhookCandidate = null;
+        if (webhookCaptureBar) webhookCaptureBar.classList.add("hidden");
+      }
+      if (statusMsg) setWebhookConfigStatus(statusMsg);
+    } catch (err) {
+      setWebhookConfigStatus(`외부 연동 설정 저장 실패: ${err}`, true);
+    }
+  }
+
+  function refreshWebhookVisibilityButton() {
+    if (!btnWebhookVisibility || !pendingWebhookCandidate) return;
+    const isPublic = pendingWebhookCandidate.visibility === "public";
+    btnWebhookVisibility.textContent = isPublic ? "🌐공개" : "🔒비공개";
+    btnWebhookVisibility.classList.toggle("is-public", isPublic);
+    btnWebhookVisibility.title = isPublic
+      ? "현재: public (프로젝트명·고유명사 노출 허용 · 클릭해 비공개로 전환)"
+      : "현재: private (익명화 · 클릭해 공개로 전환)";
+  }
+
+  function showWebhookCaptureBanner(candidate) {
+    if (!candidate || !webhookCaptureBar || !webhookCaptureText) return;
+    pendingWebhookCandidate = {
+      ...candidate,
+      visibility: candidate.visibility === "public" ? "public" : "private",
+    };
+    const msgCount = Array.isArray(candidate.messages) ? candidate.messages.length : 0;
+    webhookCaptureText.textContent = `${candidate.reason} (${msgCount}메시지)`;
+    webhookCaptureText.title = `[${candidate.category}] ${candidate.reason}`;
+    refreshWebhookVisibilityButton();
+    webhookCaptureBar.classList.remove("hidden");
+  }
+
+  function hideWebhookCaptureBanner() {
+    pendingWebhookCandidate = null;
+    if (webhookCaptureBar) webhookCaptureBar.classList.add("hidden");
+  }
+
   function renderBackupInfo(info, customMessage = null, isError = false) {
     if (info) {
       hasBackup = Boolean(info.has_backup);
@@ -1218,6 +1303,14 @@
         renderBackupInfo(null, "백업 정보를 불러오지 못했습니다.", true);
       }
 
+      // External webhook settings
+      if (cfgWebhookEnabled) cfgWebhookEnabled.checked = Boolean(data.webhook_enabled);
+      if (cfgWebhookUrl) cfgWebhookUrl.value = data.webhook_endpoint_url || "";
+      if (cfgWebhookVisibility) cfgWebhookVisibility.value = data.webhook_visibility || "private";
+      if (cfgWebhookTonePrompt) cfgWebhookTonePrompt.value = data.webhook_tone_prompt || "";
+      updateWebhookFieldsVisibility();
+      setWebhookConfigStatus("");
+
       // Gemini
       cfgGeminiKey.value = data.gemini_api_key || "";
       cfgGeminiKey.type = "password";
@@ -1291,6 +1384,10 @@
       theme: currentTheme || "warm-paper",
       custom_themes: currentCustomThemes,
       backup_dir: cfgBackupDir ? cfgBackupDir.value.trim() : (config?.backup_dir || ""),
+      webhook_enabled: Boolean(cfgWebhookEnabled && cfgWebhookEnabled.checked),
+      webhook_endpoint_url: cfgWebhookUrl ? cfgWebhookUrl.value.trim() : "",
+      webhook_visibility: cfgWebhookVisibility ? cfgWebhookVisibility.value : "private",
+      webhook_tone_prompt: cfgWebhookTonePrompt ? cfgWebhookTonePrompt.value.trim() : "",
       temperature: cfgTemperatureNum ? clampTemperature(cfgTemperatureNum.value) : 0.7,
       top_p: cfgTopPNum ? clampTopP(cfgTopPNum.value) : 0.9,
       min_p: cfgMinPNum ? clampMinP(cfgMinPNum.value) : 0.05,
@@ -1873,6 +1970,74 @@
       });
     }
 
+    if (cfgWebhookEnabled) {
+      cfgWebhookEnabled.addEventListener("change", () => {
+        updateWebhookFieldsVisibility();
+        const isOn = cfgWebhookEnabled.checked;
+        saveWebhookConfigImmediately(
+          isOn
+            ? "외부 연동이 활성화되었습니다. Endpoint URL을 입력해 주세요."
+            : "외부 연동이 비활성화되었습니다."
+        );
+      });
+    }
+
+    if (btnApplyWebhook) {
+      btnApplyWebhook.addEventListener("click", () => {
+        const url = cfgWebhookUrl ? cfgWebhookUrl.value.trim() : "";
+        if (!url || !(url.startsWith("http://") || url.startsWith("https://"))) {
+          setWebhookConfigStatus("http:// 또는 https://로 시작하는 Endpoint URL을 입력해 주세요.", true);
+          return;
+        }
+        saveWebhookConfigImmediately("✓ 외부 연동 Endpoint가 저장되었습니다.");
+      });
+    }
+
+    if (cfgWebhookVisibility) {
+      cfgWebhookVisibility.addEventListener("change", () => {
+        saveWebhookConfigImmediately("✓ 기본 공개 범위가 적용되었습니다.");
+      });
+    }
+
+    if (cfgWebhookTonePrompt) {
+      cfgWebhookTonePrompt.addEventListener("blur", () => {
+        saveWebhookConfigImmediately("✓ 추출 · 톤 프롬프트가 저장되었습니다.");
+      });
+    }
+
+    if (btnWebhookVisibility) {
+      btnWebhookVisibility.addEventListener("click", () => {
+        if (!pendingWebhookCandidate) return;
+        pendingWebhookCandidate.visibility =
+          pendingWebhookCandidate.visibility === "public" ? "private" : "public";
+        refreshWebhookVisibilityButton();
+      });
+    }
+
+    if (btnWebhookDismiss) {
+      btnWebhookDismiss.addEventListener("click", () => {
+        hideWebhookCaptureBanner();
+      });
+    }
+
+    if (btnWebhookSend) {
+      btnWebhookSend.addEventListener("click", () => {
+        const candidate = pendingWebhookCandidate;
+        if (!candidate) return;
+        hideWebhookCaptureBanner();
+        setTemporaryStatus("🔗 외부 연동 서버로 대화 원문 전송 중...", 15000);
+
+        invoke("send_webhook_inbox", { payload: candidate })
+          .then((res) => {
+            const prefix = res && res.inserted > 0 ? "✓ " : "🔗 ";
+            setTemporaryStatus(`${prefix}${res?.message || "전송 완료"}`, 4500);
+          })
+          .catch((err) => {
+            setTemporaryStatus(`외부 연동 실패: ${err}`, 5500);
+          });
+      });
+    }
+
     localPresetSelect.addEventListener("change", (e) => {
       const val = e.target.value;
       if (val.startsWith("custom:")) {
@@ -2008,6 +2173,12 @@
 
     listen("dtok://wake", async () => {
       triggerGreeting();
+    });
+
+    listen("dtok://webhook-candidate", (event) => {
+      if (event && event.payload) {
+        showWebhookCaptureBanner(event.payload);
+      }
     });
 
     listen("dtok://idle", async () => {

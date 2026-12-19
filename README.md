@@ -22,6 +22,7 @@ Tauri v2(Rust)와 순수 HTML/CSS/JS로 제작되었습니다.
   - iTunes Search API 온디맨드 곡 검색
   - Apple Music 즐겨찾기·플레이리스트 **사용자 수동 동기화** (macOS 전용 · 읽기 전용 로컬 스냅샷, AI 직접 실행 없음)
 - **표정 & 학습 데이터 · 백업 관리**: 우클릭 이모지 교정, `☆` 버튼으로 LoRA 학습용 대화 샘플 저장, 마지막 백업일(`YY.MM.DD`) 표시 및 설정창 백업 폴더 지정·열기 지원
+- **외부 연동 (Webhook · 옵션)**: 설정창에서 토글 활성화 및 Endpoint URL 입력 시, 앱 실행 이후 대화에서 주요 장면을 자동 포착해 원클릭 배너(`🔒비공개 / 🌐공개` 전환, 사용자 지정 톤 프롬프트 지원)로 외부 HTTP API에 논블로킹 전송
 
 ## 직접 실행 및 빌드
 
@@ -44,9 +45,42 @@ cargo tauri build
 - macOS: `src-tauri/target/release/bundle/macos/d-tok.app` / `dmg/*.dmg`
 - Windows: `src-tauri/target/release/bundle/nsis/*.exe` / `msi/*.msi`
 
+## 외부 연동 (Webhook · 주요 대화 자동 추출)
+
+기본값은 **OFF**이며, `⚙` 설정창의 **🔗 외부 연동 (Webhook)** 토글을 켜고 본인의 HTTP Endpoint URL을 입력하면 사용할 수 있습니다.
+
+- **추출 시간 기준**: 앱을 실행한 시각 이후의 **이번 세션 대화만** 대상으로 분석합니다. (이전 세션의 과거 대화는 제외)
+- **자동 포착 & 1클릭 승인**: 대화 중 반전·번복, 삽질·해결, 작업물 인증, 유머 티키타카 같은 주요 장면이 포착되면 입력창 위에 `✨ 글감 포착` 배너가 표시됩니다. 배너에서 `🔒비공개 / 🌐공개`를 1클릭으로 전환한 뒤 **전송**을 누르면 대화가 멈추지 않고 백그라운드로 전송됩니다.
+- **사용자 톤 프롬프트**: 설정창의 `대화 추출 · 톤 프롬프트`에 원하는 기준이나 말투(예: *1인칭 데드팬 관찰자 톤, 사실 위주 단문*)를 적어두면, 포착 판단과 전송 페이로드(`metadata.tone_prompt`)에 모두 반영됩니다.
+- **전송 형식 (`POST <Endpoint URL>`, `Content-Type: application/json`)**:
+  ```json
+  {
+    "source": "d-tok",
+    "visibility": "private",
+    "category": "observation",
+    "project": null,
+    "source_ref": "dtok:sess_20261219_213000:turns_3_6",
+    "messages": [
+      { "role": "user", "content": "..." },
+      { "role": "assistant", "content": "..." }
+    ],
+    "metadata": {
+      "session_id": "sess_20261219_213000",
+      "turn_count": 4,
+      "hint": "포착 요약",
+      "speaker_name": "루아",
+      "speaker_perspective": "first_person_dtok_ai",
+      "active_provider": "cloud",
+      "active_model": "gemini-3.5-flash",
+      "model_hashtag": "#gemini_3_5_flash",
+      "tone_prompt": "사용자 지정 톤 프롬프트(입력 시 포함)"
+    }
+  }
+  ```
+
 ## 설정 및 데이터 경로
 
-- 앱 상단 `⚙` 설정창에서 화면 테마, 백업 폴더, 활성 엔진, API 키, 모델, 샘플링 파라미터를 바로 설정할 수 있습니다.
+- 앱 상단 `⚙` 설정창에서 화면 테마, 백업 폴더, 외부 연동(Webhook), 활성 엔진, API 키, 모델, 샘플링 파라미터를 바로 설정할 수 있습니다.
 - 사용자 설정, `.env`, 대화 로그, 메모, 음악 스냅샷은 아래 로컬 경로에 저장됩니다:
   - **macOS**: `~/Library/Application Support/kr.me.deskon.dtok/`
   - **Windows**: `%APPDATA%\kr.me.deskon.dtok\`

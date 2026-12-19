@@ -4,6 +4,7 @@ pub mod music;
 pub mod state_engine;
 pub mod storage;
 pub mod timers;
+pub mod webhook;
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
@@ -11,10 +12,11 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::config::{
-    AppConfig, CustomTheme, EmojiItem, MAX_RENDER_BUBBLES, build_theme_template_json,
-    get_all_emojis, get_anthropic_api_key, get_emoji_data_url, get_gemini_api_key,
-    get_openai_api_key, load_config, parse_theme_pack_json, sanitize_custom_theme, sanitize_min_p,
-    sanitize_temperature, sanitize_theme_with_custom, sanitize_top_p, save_config,
+    AppConfig, CustomTheme, EmojiItem, MAX_RENDER_BUBBLES, WebhookConfig,
+    build_theme_template_json, get_all_emojis, get_anthropic_api_key, get_emoji_data_url,
+    get_gemini_api_key, get_openai_api_key, load_config, parse_theme_pack_json,
+    sanitize_custom_theme, sanitize_min_p, sanitize_temperature, sanitize_theme_with_custom,
+    sanitize_top_p, sanitize_webhook_tone_prompt, sanitize_webhook_visibility, save_config,
     update_anthropic_api_key, update_gemini_api_key, update_openai_api_key,
 };
 use crate::llm::{LlmResult, execute_chat_turn};
@@ -29,6 +31,7 @@ use crate::storage::{
     update_chat_log_emotion, update_lora_sample_emotion,
 };
 use crate::timers::{start_background_timers, touch_activity};
+use crate::webhook::{WebhookSendPayload, WebhookSendResult, send_webhook_mode_b};
 
 // State to remember chat window size when toggling to mini mode
 struct WindowState {
@@ -81,7 +84,11 @@ fn get_initial_data() -> InitialData {
 }
 
 #[tauri::command]
-async fn send_user_message(text: String, history: Vec<ChatMessage>) -> Result<LlmResult, String> {
+async fn send_user_message(
+    app: AppHandle,
+    text: String,
+    history: Vec<ChatMessage>,
+) -> Result<LlmResult, String> {
     let clean = text.trim();
     if clean.is_empty() {
         return Err("메시지가 비어 있습니다.".to_string());
@@ -107,7 +114,7 @@ async fn send_user_message(text: String, history: Vec<ChatMessage>) -> Result<Ll
         });
     }
 
-    let result = execute_chat_turn(&current_history, false, false, None).await;
+    let result = execute_chat_turn(&current_history, false, false, None, Some(app)).await;
 
     // Append assistant reply to log only on non-error turns so transient errors don't pollute context
     if !result.is_error {
@@ -125,7 +132,7 @@ async fn send_user_message(text: String, history: Vec<ChatMessage>) -> Result<Ll
 
 #[tauri::command]
 async fn trigger_greeting_turn(history: Vec<ChatMessage>) -> Result<LlmResult, String> {
-    let result = execute_chat_turn(&history, false, true, None).await;
+    let result = execute_chat_turn(&history, false, true, None, None).await;
     if !result.is_error {
         let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let res_emotion = result.emotion.as_deref().unwrap_or("grinning_face");
@@ -141,7 +148,7 @@ async fn trigger_greeting_turn(history: Vec<ChatMessage>) -> Result<LlmResult, S
 
 #[tauri::command]
 async fn trigger_idle_turn(history: Vec<ChatMessage>) -> Result<LlmResult, String> {
-    let result = execute_chat_turn(&history, true, false, None).await;
+    let result = execute_chat_turn(&history, true, false, None, None).await;
     if !result.is_error {
         let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let res_emotion = result.emotion.as_deref().unwrap_or("grinning_face");
@@ -160,7 +167,7 @@ async fn trigger_alarm_turn(
     history: Vec<ChatMessage>,
     alarm_task: String,
 ) -> Result<LlmResult, String> {
-    let result = execute_chat_turn(&history, false, false, Some(&alarm_task)).await;
+    let result = execute_chat_turn(&history, false, false, Some(&alarm_task), None).await;
     if !result.is_error {
         let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let res_emotion = result.emotion.as_deref().unwrap_or("grinning_face");
@@ -465,6 +472,14 @@ pub struct SettingsPayload {
     pub custom_themes: Vec<CustomTheme>,
     #[serde(default)]
     pub backup_dir: String,
+    #[serde(default)]
+    pub webhook_enabled: bool,
+    #[serde(default)]
+    pub webhook_endpoint_url: String,
+    #[serde(default)]
+    pub webhook_visibility: String,
+    #[serde(default)]
+    pub webhook_tone_prompt: String,
     #[serde(default = "crate::config::default_temperature")]
     pub temperature: f64,
     #[serde(default = "crate::config::default_top_p")]
@@ -510,6 +525,10 @@ fn get_settings() -> SettingsPayload {
         theme: resolved_theme,
         custom_themes: cfg.custom_themes,
         backup_dir: cfg.backup_dir,
+        webhook_enabled: cfg.webhook.enabled,
+        webhook_endpoint_url: cfg.webhook.endpoint_url,
+        webhook_visibility: sanitize_webhook_visibility(&cfg.webhook.visibility),
+        webhook_tone_prompt: sanitize_webhook_tone_prompt(&cfg.webhook.tone_prompt),
         temperature: sanitize_temperature(cfg.temperature),
         top_p: sanitize_top_p(cfg.top_p),
         min_p: sanitize_min_p(cfg.min_p),
@@ -648,6 +667,29 @@ fn delete_custom_theme(id: String) -> CustomThemeMutationResult {
 }
 
 #[tauri::command]
+fn set_webhook_config(
+    enabled: bool,
+    endpoint_url: String,
+    visibility: String,
+    tone_prompt: Option<String>,
+) -> WebhookConfig {
+    let mut cfg = load_config();
+    cfg.webhook.enabled = enabled;
+    cfg.webhook.endpoint_url = endpoint_url.trim().to_string();
+    cfg.webhook.visibility = sanitize_webhook_visibility(&visibility);
+    if let Some(tp) = tone_prompt {
+        cfg.webhook.tone_prompt = sanitize_webhook_tone_prompt(&tp);
+    }
+    save_config(&cfg);
+    cfg.webhook
+}
+
+#[tauri::command]
+async fn send_webhook_inbox(payload: WebhookSendPayload) -> Result<WebhookSendResult, String> {
+    send_webhook_mode_b(payload).await
+}
+
+#[tauri::command]
 fn set_temperature(temperature: f64) -> f64 {
     let clean = sanitize_temperature(temperature);
     let mut cfg = load_config();
@@ -697,6 +739,10 @@ fn save_settings(settings: SettingsPayload) -> AppConfig {
             cfg.backup_dir = expanded.to_string_lossy().to_string();
         }
     }
+    cfg.webhook.enabled = settings.webhook_enabled;
+    cfg.webhook.endpoint_url = settings.webhook_endpoint_url.trim().to_string();
+    cfg.webhook.visibility = sanitize_webhook_visibility(&settings.webhook_visibility);
+    cfg.webhook.tone_prompt = sanitize_webhook_tone_prompt(&settings.webhook_tone_prompt);
     cfg.temperature = sanitize_temperature(settings.temperature);
     cfg.top_p = sanitize_top_p(settings.top_p);
     cfg.min_p = sanitize_min_p(settings.min_p);
@@ -814,6 +860,8 @@ pub fn run() {
             export_theme_template,
             import_theme_file,
             delete_custom_theme,
+            set_webhook_config,
+            send_webhook_inbox,
             set_temperature,
             set_sampling_params,
             save_settings,

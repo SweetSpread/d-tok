@@ -950,6 +950,62 @@ html, body {
   color: var(--star-active-hover);
 }
 
+/* 글감 포착 원클릭 전송 배너 */
+.webhook-capture-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background-color: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  flex-shrink: 0;
+  animation: slideUp 0.16s ease-out;
+}
+
+.webhook-capture-info {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-grow: 1;
+}
+
+.webhook-capture-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent-text);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.webhook-capture-text {
+  font-size: 11px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.webhook-capture-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.webhook-vis-btn {
+  padding: 0 7px;
+  font-size: 10px;
+}
+
+.webhook-vis-btn.is-public {
+  background-color: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
+
 /* 하단 입력바 */
 .chat-input-wrapper {
   flex-shrink: 0;
@@ -1499,12 +1555,93 @@ html, body {
 }
 
 .music-sync-group,
-.backup-manage-group {
+.backup-manage-group,
+.webhook-group {
   background-color: var(--surface-1);
   border: 1px solid var(--border-subtle);
   border-radius: 12px;
   padding: 10px 12px;
   gap: 6px;
+}
+
+.webhook-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.webhook-tone-textarea {
+  width: 100%;
+  min-height: 58px;
+  max-height: 120px;
+  resize: vertical;
+  background-color: var(--input-bg);
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 11px;
+  line-height: 1.45;
+  font-family: inherit;
+  color: var(--text-primary);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.webhook-tone-textarea:focus {
+  border-color: var(--accent-border);
+  background-color: var(--input-focus-bg);
+}
+
+.webhook-tone-textarea::placeholder {
+  color: var(--text-faint);
+}
+
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.toggle-slider {
+  position: absolute;
+  inset: 0;
+  background-color: var(--surface-3);
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  transition: all 0.18s ease;
+}
+
+.toggle-slider::before {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  left: 2px;
+  top: 2px;
+  border-radius: 50%;
+  background-color: var(--text-primary);
+  transition: transform 0.18s ease, background-color 0.18s ease;
+}
+
+.toggle-switch input:checked + .toggle-slider {
+  background-color: var(--accent);
+  border-color: var(--accent);
+}
+
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translateX(16px);
+  background-color: #FFFFFF;
 }
 
 .backup-path-row {
