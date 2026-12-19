@@ -1,9 +1,22 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="warm-paper">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>d-tok</title>
+  <script>
+    try {
+      const savedTheme = localStorage.getItem("dtok_theme");
+      if (savedTheme) document.documentElement.setAttribute("data-theme", savedTheme);
+      const savedVars = localStorage.getItem("dtok_custom_theme_vars");
+      if (savedVars) {
+        const parsed = JSON.parse(savedVars);
+        for (const [k, v] of Object.entries(parsed)) {
+          document.documentElement.style.setProperty(k, v);
+        }
+      }
+    } catch (_) {}
+  </script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -86,6 +99,83 @@
       </div>
 
       <div class="settings-modal-body">
+        <!-- 화면 테마 선택 (기본 5종 + 사용자 커스텀 테마 생성/수정) -->
+        <div class="setting-group theme-group">
+          <div class="sampling-title-row">
+            <label class="setting-label">🎨 화면 테마</label>
+            <div class="theme-header-actions">
+              <button type="button" id="btn-add-custom-theme" class="btn btn-primary btn-sm" title="나만의 테마 만들기">+ 추가</button>
+              <button type="button" id="btn-download-theme-template" class="btn btn-secondary btn-sm hidden" title="현재 테마 기준 .dtoktheme 템플릿 다운로드">⬇ 템플릿</button>
+              <button type="button" id="btn-import-theme" class="btn btn-primary btn-sm hidden" title=".dtoktheme 또는 .json 테마 파일 업로드 후 즉시 적용">📂 테마 적용</button>
+              <input type="file" id="theme-file-input" accept=".dtoktheme,.json" class="hidden" />
+            </div>
+          </div>
+
+          <!-- 사용자 테마 생성 / 수정 폼 (목록 상단에 표시되어 버튼이 스크롤 없이 바로 보임) -->
+          <div id="custom-theme-form" class="custom-preset-card hidden">
+            <div id="custom-theme-form-title" class="custom-card-title">새 사용자 테마 만들기 (색상 선택 시 실시간 미리보기)</div>
+            <div class="form-row">
+              <label>테마 이름</label>
+              <input type="text" id="custom-theme-name" placeholder="예: 따뜻한 모카, 밤하늘 블루" maxlength="28" />
+            </div>
+            <div class="custom-theme-color-grid">
+              <label class="color-picker-item">
+                <span>배경색</span>
+                <div class="color-picker-row">
+                  <input type="color" id="custom-theme-bg" value="#F6F3EC" />
+                  <span id="custom-theme-bg-hex" class="color-hex-label">#F6F3EC</span>
+                </div>
+              </label>
+              <label class="color-picker-item">
+                <span>기본 글자색</span>
+                <div class="color-picker-row">
+                  <input type="color" id="custom-theme-text" value="#2B2825" />
+                  <span id="custom-theme-text-hex" class="color-hex-label">#2B2825</span>
+                </div>
+              </label>
+              <label class="color-picker-item">
+                <span>내 말풍선 색</span>
+                <div class="color-picker-row">
+                  <input type="color" id="custom-theme-user-bg" value="#446A9E" />
+                  <span id="custom-theme-user-bg-hex" class="color-hex-label">#446A9E</span>
+                </div>
+              </label>
+              <label class="color-picker-item">
+                <span>내 대화 폰트색</span>
+                <div class="color-picker-row">
+                  <input type="color" id="custom-theme-user-text" value="#FAF8F4" />
+                  <span id="custom-theme-user-text-hex" class="color-hex-label">#FAF8F4</span>
+                </div>
+              </label>
+              <label class="color-picker-item">
+                <span>AI 말풍선 색</span>
+                <div class="color-picker-row">
+                  <input type="color" id="custom-theme-asst-bg" value="#EAE4D9" />
+                  <span id="custom-theme-asst-bg-hex" class="color-hex-label">#EAE4D9</span>
+                </div>
+              </label>
+              <label class="color-picker-item">
+                <span>AI 대화 폰트색</span>
+                <div class="color-picker-row">
+                  <input type="color" id="custom-theme-asst-text" value="#2B2825" />
+                  <span id="custom-theme-asst-text-hex" class="color-hex-label">#2B2825</span>
+                </div>
+              </label>
+            </div>
+            <div class="custom-btn-row">
+              <button type="button" id="btn-save-custom-theme" class="btn btn-primary btn-sm">등록 및 적용</button>
+              <button type="button" id="btn-cancel-custom-theme" class="btn btn-secondary btn-sm">취소</button>
+            </div>
+          </div>
+
+          <div id="theme-picker-grid" class="theme-picker-grid">
+            <!-- 기본 5종 + 사용자 테마 카드가 동적으로 렌더링됨 -->
+          </div>
+
+          <div id="theme-action-status" class="music-sync-status hidden"></div>
+          <div class="temperature-hint">빛번짐을 줄인 따뜻한 종이 톤이 기본이며, + 추가로 나만의 테마를 만들고 언제든 수정·적용할 수 있습니다.</div>
+        </div>
+
         <!-- 프로바이더 선택 -->
         <div class="setting-group">
           <label class="setting-label">활성 엔진 선택 (Active Provider)</label>

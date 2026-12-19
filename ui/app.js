@@ -78,12 +78,64 @@
   const cfgMinPRange = document.getElementById("cfg-min-p-range");
   const cfgMinPNum = document.getElementById("cfg-min-p-num");
   const samplingAppliedBadge = document.getElementById("sampling-applied-badge");
+  const themePickerGrid = document.getElementById("theme-picker-grid");
+  const btnAddCustomTheme = document.getElementById("btn-add-custom-theme");
+  const customThemeForm = document.getElementById("custom-theme-form");
+  const customThemeFormTitle = document.getElementById("custom-theme-form-title");
+  const customThemeName = document.getElementById("custom-theme-name");
+  const customThemeBg = document.getElementById("custom-theme-bg");
+  const customThemeText = document.getElementById("custom-theme-text");
+  const customThemeUserBg = document.getElementById("custom-theme-user-bg");
+  const customThemeUserText = document.getElementById("custom-theme-user-text");
+  const customThemeAsstBg = document.getElementById("custom-theme-asst-bg");
+  const customThemeAsstText = document.getElementById("custom-theme-asst-text");
+  const customThemeBgHex = document.getElementById("custom-theme-bg-hex");
+  const customThemeTextHex = document.getElementById("custom-theme-text-hex");
+  const customThemeUserBgHex = document.getElementById("custom-theme-user-bg-hex");
+  const customThemeUserTextHex = document.getElementById("custom-theme-user-text-hex");
+  const customThemeAsstBgHex = document.getElementById("custom-theme-asst-bg-hex");
+  const customThemeAsstTextHex = document.getElementById("custom-theme-asst-text-hex");
+  const btnSaveCustomTheme = document.getElementById("btn-save-custom-theme");
+  const btnCancelCustomTheme = document.getElementById("btn-cancel-custom-theme");
+  const btnDownloadThemeTemplate = document.getElementById("btn-download-theme-template");
+  const btnImportTheme = document.getElementById("btn-import-theme");
+  const themeFileInput = document.getElementById("theme-file-input");
+  const themeActionStatus = document.getElementById("theme-action-status");
   const btnSyncAppleMusic = document.getElementById("btn-sync-apple-music");
   const btnClearAppleMusic = document.getElementById("btn-clear-apple-music");
   const musicSyncStatus = document.getElementById("music-sync-status");
   const musicSyncPlaylists = document.getElementById("music-sync-playlists");
   let samplingDebounceTimer = null;
   let samplingBadgeTimer = null;
+  let currentTheme = "warm-paper";
+  let currentCustomThemes = [];
+  let editingCustomThemeId = null;
+
+  const BUILTIN_THEMES = [
+    { id: "warm-paper", name: "웜 페이퍼", desc: "기본 · 난시 편함", bg: "#F6F3EC", border: "#D8D0C0", text: "#2B2825", accent: "#446A9E", userText: "#FAF8F4", assistant: "#EAE4D9", asstText: "#2B2825" },
+    { id: "sage-mist", name: "세이지 미스트", desc: "눈 피로 완화", bg: "#ECF2EC", border: "#C5D5C7", text: "#202D24", accent: "#3B745D", userText: "#F4FAF6", assistant: "#DDE8DE", asstText: "#202D24" },
+    { id: "lavender-paper", name: "소프트 라벤더", desc: "차분한 쿨톤", bg: "#F1F0F7", border: "#CFCDE0", text: "#272536", accent: "#5B65B0", userText: "#F8F7FC", assistant: "#E4E2F0", asstText: "#272536" },
+    { id: "soft-slate", name: "소프트 슬레이트", desc: "저대비 다크", bg: "#2B2F3A", border: "#4A5163", text: "#DDD9D0", accent: "#4F72B3", userText: "#F2EFE9", assistant: "#3A3F4D", asstText: "#DDD9D0" },
+    { id: "obsidian-black", name: "옵시디언 블랙", desc: "기존 다크 글래스", bg: "#16171C", border: "#343742", text: "#F5F5F7", accent: "#5E84E2", userText: "#FFFFFF", assistant: "#2C2D35", asstText: "#F5F5F7" },
+  ];
+
+  const CUSTOM_THEME_VAR_KEYS = [
+    "--panel-bg", "--panel-border",
+    "--float-bubble-bg", "--float-bubble-border", "--float-bubble-text",
+    "--float-input-bg", "--float-input-focus-bg", "--float-input-text", "--float-input-border",
+    "--text-primary", "--text-secondary", "--text-muted", "--text-faint",
+    "--surface-1", "--surface-2", "--surface-3", "--input-bg", "--input-focus-bg",
+    "--border-subtle", "--border-default", "--border-strong", "--divider-color",
+    "--scrollbar-thumb", "--scrollbar-thumb-hover",
+    "--accent", "--accent-hover", "--accent-soft", "--accent-border", "--accent-text",
+    "--bubble-user-bg", "--bubble-user-text",
+    "--bubble-assistant-bg", "--bubble-assistant-hover-bg", "--bubble-assistant-border", "--bubble-assistant-text",
+    "--bubble-radius", "--bubble-font-size",
+    "--avatar-bg", "--avatar-border", "--avatar-hover-bg",
+    "--modal-bg", "--modal-border",
+    "--select-option-bg", "--select-option-text",
+    "--section-title",
+  ];
 
   const settingSectionGemini = document.getElementById("setting-section-gemini") || document.getElementById("setting-section-cloud");
   const settingSectionOpenai = document.getElementById("setting-section-openai");
@@ -452,6 +504,459 @@
   }
 
   // Settings Modal Logic
+  function hexToRgb(hex) {
+    const clean = String(hex || "").replace("#", "").trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return { r: 246, g: 243, b: 236 };
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16),
+    };
+  }
+
+  function rgbToHex({ r, g, b }) {
+    const toHex = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+    return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+  }
+
+  function rgbaStr({ r, g, b }, a) {
+    return `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${a})`;
+  }
+
+  function mixRgb(a, b, ratio) {
+    return {
+      r: a.r * (1 - ratio) + b.r * ratio,
+      g: a.g * (1 - ratio) + b.g * ratio,
+      b: a.b * (1 - ratio) + b.b * ratio,
+    };
+  }
+
+  function relativeLuminance({ r, g, b }) {
+    return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  }
+
+  function computeCustomThemeVars(ct) {
+    const bg = hexToRgb(ct.bg_color);
+    const text = hexToRgb(ct.text_color);
+    const accent = hexToRgb(ct.accent_color);
+    const asst = hexToRgb(ct.assistant_bubble_color);
+    const userBubbleHex = ct.user_bubble_color || ct.accent_color;
+    const userBubbleRgb = hexToRgb(userBubbleHex);
+    const white = { r: 255, g: 255, b: 255 };
+    const black = { r: 20, g: 20, b: 24 };
+
+    const isDark = relativeLuminance(bg) < 0.42;
+    const baseTheme = isDark ? "soft-slate" : "warm-paper";
+    const panelOpacity = Number.isFinite(ct.panel_opacity) ? Math.min(1.0, Math.max(0.75, ct.panel_opacity)) : 0.96;
+    const bubbleRadius = Number.isFinite(ct.bubble_radius) ? Math.min(22, Math.max(4, ct.bubble_radius)) : 13;
+    const fontSize = Number.isFinite(ct.font_size) ? Math.min(16, Math.max(11, ct.font_size)) : 12.5;
+
+    const accentHover = rgbToHex(mixRgb(accent, isDark ? white : black, 0.14));
+    const accentText = isDark
+      ? rgbToHex(mixRgb(accent, white, 0.55))
+      : rgbToHex(mixRgb(accent, black, 0.28));
+    const userBubbleText = ct.user_bubble_text_color
+      || (relativeLuminance(userBubbleRgb) > 0.56 ? "#1E1D1B" : "#FAF8F4");
+    const assistantBubbleText = ct.assistant_bubble_text_color || ct.text_color;
+    const asstHover = rgbToHex(mixRgb(asst, isDark ? white : black, 0.06));
+    const inputRgb = ct.input_bg_color
+      ? hexToRgb(ct.input_bg_color)
+      : mixRgb(bg, white, isDark ? 0.08 : 0.45);
+    const inputFocusRgb = mixRgb(inputRgb, white, isDark ? 0.08 : 0.35);
+    const modalRgb = mixRgb(bg, white, isDark ? 0.02 : 0.18);
+    const borderRgb = ct.border_color ? hexToRgb(ct.border_color) : text;
+    const borderAlphaDefault = ct.border_color ? 0.7 : (isDark ? 0.16 : 0.22);
+    const borderAlphaSubtle = ct.border_color ? 0.45 : (isDark ? 0.1 : 0.14);
+    const mutedColor = ct.muted_text_color || rgbaStr(text, 0.56);
+
+    return {
+      baseTheme,
+      vars: {
+        "--panel-bg": rgbaStr(bg, panelOpacity),
+        "--panel-border": rgbaStr(borderRgb, borderAlphaDefault),
+        "--float-bubble-bg": rgbaStr(modalRgb, Math.min(0.98, panelOpacity)),
+        "--float-bubble-border": rgbaStr(borderRgb, borderAlphaDefault),
+        "--float-bubble-text": assistantBubbleText,
+        "--float-input-bg": rgbaStr(inputRgb, 0.96),
+        "--float-input-focus-bg": rgbaStr(inputFocusRgb, 0.98),
+        "--float-input-text": ct.text_color,
+        "--float-input-border": rgbaStr(borderRgb, borderAlphaDefault),
+        "--text-primary": ct.text_color,
+        "--text-secondary": rgbaStr(text, 0.78),
+        "--text-muted": mutedColor,
+        "--text-faint": rgbaStr(text, 0.44),
+        "--surface-1": rgbaStr(text, 0.05),
+        "--surface-2": rgbaStr(text, 0.1),
+        "--surface-3": rgbaStr(text, 0.16),
+        "--input-bg": rgbaStr(inputRgb, 0.92),
+        "--input-focus-bg": rgbaStr(inputFocusRgb, 0.98),
+        "--border-subtle": rgbaStr(borderRgb, borderAlphaSubtle),
+        "--border-default": rgbaStr(borderRgb, borderAlphaDefault),
+        "--border-strong": rgbaStr(borderRgb, Math.min(1, borderAlphaDefault + 0.14)),
+        "--divider-color": rgbaStr(borderRgb, borderAlphaSubtle),
+        "--scrollbar-thumb": rgbaStr(text, 0.22),
+        "--scrollbar-thumb-hover": rgbaStr(text, 0.38),
+        "--accent": ct.accent_color,
+        "--accent-hover": accentHover,
+        "--accent-soft": rgbaStr(accent, isDark ? 0.22 : 0.14),
+        "--accent-border": rgbaStr(accent, 0.48),
+        "--accent-text": accentText,
+        "--bubble-user-bg": userBubbleHex,
+        "--bubble-user-text": userBubbleText,
+        "--bubble-assistant-bg": ct.assistant_bubble_color,
+        "--bubble-assistant-hover-bg": asstHover,
+        "--bubble-assistant-border": rgbaStr(borderRgb, borderAlphaSubtle),
+        "--bubble-assistant-text": assistantBubbleText,
+        "--bubble-radius": `${bubbleRadius}px`,
+        "--bubble-font-size": `${fontSize}px`,
+        "--avatar-bg": rgbaStr(inputRgb, 0.85),
+        "--avatar-border": rgbaStr(borderRgb, borderAlphaSubtle),
+        "--avatar-hover-bg": rgbaStr(inputFocusRgb, 0.96),
+        "--modal-bg": rgbaStr(modalRgb, 0.98),
+        "--modal-border": rgbaStr(borderRgb, borderAlphaDefault),
+        "--select-option-bg": ct.bg_color,
+        "--select-option-text": ct.text_color,
+        "--section-title": accentText,
+      },
+    };
+  }
+
+  function clearCustomThemeInlineVars() {
+    for (const k of CUSTOM_THEME_VAR_KEYS) {
+      document.documentElement.style.removeProperty(k);
+    }
+  }
+
+  function getThemeDisplayName(themeId) {
+    const builtin = BUILTIN_THEMES.find((t) => t.id === themeId);
+    if (builtin) return builtin.name;
+    if (themeId && themeId.startsWith("custom:")) {
+      const cid = themeId.slice("custom:".length);
+      const ct = currentCustomThemes.find((t) => t.id === cid);
+      if (ct) return ct.name;
+    }
+    return "웜 페이퍼";
+  }
+
+  function applyCustomThemePreview(ct) {
+    const { baseTheme, vars } = computeCustomThemeVars(ct);
+    document.documentElement.setAttribute("data-theme", baseTheme);
+    for (const [k, v] of Object.entries(vars)) {
+      document.documentElement.style.setProperty(k, v);
+    }
+    return { baseTheme, vars };
+  }
+
+  function applyThemeVisual(themeId) {
+    const builtin = BUILTIN_THEMES.find((t) => t.id === themeId);
+    if (builtin) {
+      currentTheme = builtin.id;
+      clearCustomThemeInlineVars();
+      document.documentElement.setAttribute("data-theme", builtin.id);
+      try {
+        localStorage.setItem("dtok_theme", builtin.id);
+        localStorage.removeItem("dtok_custom_theme_vars");
+      } catch (_) {}
+      updateActiveThemeCardHighlight();
+      return builtin.id;
+    }
+
+    if (themeId && themeId.startsWith("custom:")) {
+      const cid = themeId.slice("custom:".length);
+      const ct = currentCustomThemes.find((t) => t.id === cid);
+      if (ct) {
+        currentTheme = themeId;
+        const { baseTheme, vars } = applyCustomThemePreview(ct);
+        try {
+          localStorage.setItem("dtok_theme", baseTheme);
+          localStorage.setItem("dtok_custom_theme_vars", JSON.stringify(vars));
+        } catch (_) {}
+        updateActiveThemeCardHighlight();
+        return themeId;
+      }
+    }
+
+    currentTheme = "warm-paper";
+    clearCustomThemeInlineVars();
+    document.documentElement.setAttribute("data-theme", "warm-paper");
+    try {
+      localStorage.setItem("dtok_theme", "warm-paper");
+      localStorage.removeItem("dtok_custom_theme_vars");
+    } catch (_) {}
+    updateActiveThemeCardHighlight();
+    return "warm-paper";
+  }
+
+  function updateActiveThemeCardHighlight() {
+    if (!themePickerGrid) return;
+    themePickerGrid.querySelectorAll(".theme-card").forEach((card) => {
+      if (card.dataset.themeId === currentTheme) {
+        card.classList.add("active");
+      } else {
+        card.classList.remove("active");
+      }
+    });
+  }
+
+  function setThemeActionStatus(message, isError = false) {
+    if (!themeActionStatus) return;
+    themeActionStatus.classList.remove("hidden", "ok", "error");
+    if (!message) {
+      themeActionStatus.classList.add("hidden");
+      themeActionStatus.textContent = "";
+      return;
+    }
+    themeActionStatus.classList.add(isError ? "error" : "ok");
+    themeActionStatus.textContent = message;
+  }
+
+  function syncCustomThemeHexLabels() {
+    if (customThemeBg && customThemeBgHex) customThemeBgHex.textContent = customThemeBg.value.toUpperCase();
+    if (customThemeText && customThemeTextHex) customThemeTextHex.textContent = customThemeText.value.toUpperCase();
+    if (customThemeUserBg && customThemeUserBgHex) customThemeUserBgHex.textContent = customThemeUserBg.value.toUpperCase();
+    if (customThemeUserText && customThemeUserTextHex) customThemeUserTextHex.textContent = customThemeUserText.value.toUpperCase();
+    if (customThemeAsstBg && customThemeAsstBgHex) customThemeAsstBgHex.textContent = customThemeAsstBg.value.toUpperCase();
+    if (customThemeAsstText && customThemeAsstTextHex) customThemeAsstTextHex.textContent = customThemeAsstText.value.toUpperCase();
+  }
+
+  function getActiveThemeSeedColors() {
+    const builtin = BUILTIN_THEMES.find((t) => t.id === currentTheme);
+    if (builtin) {
+      return {
+        bg: builtin.bg,
+        text: builtin.text,
+        userBg: builtin.accent,
+        userText: builtin.userText,
+        asstBg: builtin.assistant,
+        asstText: builtin.asstText,
+      };
+    }
+    if (currentTheme && currentTheme.startsWith("custom:")) {
+      const cid = currentTheme.slice("custom:".length);
+      const ct = currentCustomThemes.find((t) => t.id === cid);
+      if (ct) {
+        const userBg = ct.user_bubble_color || ct.accent_color;
+        const userText = ct.user_bubble_text_color
+          || (relativeLuminance(hexToRgb(userBg)) > 0.56 ? "#1E1D1B" : "#FAF8F4");
+        return {
+          bg: ct.bg_color,
+          text: ct.text_color,
+          userBg,
+          userText,
+          asstBg: ct.assistant_bubble_color,
+          asstText: ct.assistant_bubble_text_color || ct.text_color,
+        };
+      }
+    }
+    return {
+      bg: "#F6F3EC",
+      text: "#2B2825",
+      userBg: "#446A9E",
+      userText: "#FAF8F4",
+      asstBg: "#EAE4D9",
+      asstText: "#2B2825",
+    };
+  }
+
+  function openCustomThemeForm(editTarget = null) {
+    if (!customThemeForm) return;
+    if (editTarget) {
+      editingCustomThemeId = editTarget.id;
+      const userBg = editTarget.user_bubble_color || editTarget.accent_color;
+      const userText = editTarget.user_bubble_text_color
+        || (relativeLuminance(hexToRgb(userBg)) > 0.56 ? "#1E1D1B" : "#FAF8F4");
+      if (customThemeFormTitle) {
+        customThemeFormTitle.textContent = `'${editTarget.name}' 테마 수정 (색상 선택 시 실시간 미리보기)`;
+      }
+      if (btnSaveCustomTheme) btnSaveCustomTheme.textContent = "수정 및 적용";
+      if (customThemeName) customThemeName.value = editTarget.name;
+      if (customThemeBg) customThemeBg.value = editTarget.bg_color;
+      if (customThemeText) customThemeText.value = editTarget.text_color;
+      if (customThemeUserBg) customThemeUserBg.value = userBg;
+      if (customThemeUserText) customThemeUserText.value = userText;
+      if (customThemeAsstBg) customThemeAsstBg.value = editTarget.assistant_bubble_color;
+      if (customThemeAsstText) customThemeAsstText.value = editTarget.assistant_bubble_text_color || editTarget.text_color;
+      applyCustomThemePreview(editTarget);
+    } else {
+      editingCustomThemeId = null;
+      const seed = getActiveThemeSeedColors();
+      if (customThemeFormTitle) {
+        customThemeFormTitle.textContent = "새 사용자 테마 만들기 (색상 선택 시 실시간 미리보기)";
+      }
+      if (btnSaveCustomTheme) btnSaveCustomTheme.textContent = "등록 및 적용";
+      if (customThemeName) customThemeName.value = "";
+      if (customThemeBg) customThemeBg.value = seed.bg;
+      if (customThemeText) customThemeText.value = seed.text;
+      if (customThemeUserBg) customThemeUserBg.value = seed.userBg;
+      if (customThemeUserText) customThemeUserText.value = seed.userText;
+      if (customThemeAsstBg) customThemeAsstBg.value = seed.asstBg;
+      if (customThemeAsstText) customThemeAsstText.value = seed.asstText;
+    }
+    syncCustomThemeHexLabels();
+    customThemeForm.classList.remove("hidden");
+    const modalBody = settingsModal ? settingsModal.querySelector(".settings-modal-body") : null;
+    if (modalBody) modalBody.scrollTop = 0;
+    if (customThemeName) customThemeName.focus();
+  }
+
+  async function commitCustomThemeFromForm() {
+    const isEditing = Boolean(editingCustomThemeId);
+    const existing = isEditing
+      ? currentCustomThemes.find((t) => t.id === editingCustomThemeId)
+      : null;
+    const name = (customThemeName ? customThemeName.value.trim() : "") || "내 테마";
+    const userBg = (customThemeUserBg ? customThemeUserBg.value : "#446A9E").toUpperCase();
+    const themePayload = {
+      id: existing ? existing.id : `theme-${Date.now()}`,
+      name,
+      author: existing ? (existing.author || "") : "",
+      description: existing ? (existing.description || "") : "",
+      bg_color: (customThemeBg ? customThemeBg.value : "#F6F3EC").toUpperCase(),
+      text_color: (customThemeText ? customThemeText.value : "#2B2825").toUpperCase(),
+      accent_color: userBg,
+      assistant_bubble_color: (customThemeAsstBg ? customThemeAsstBg.value : "#EAE4D9").toUpperCase(),
+      user_bubble_color: userBg,
+      user_bubble_text_color: (customThemeUserText ? customThemeUserText.value : "#FAF8F4").toUpperCase(),
+      assistant_bubble_text_color: (customThemeAsstText ? customThemeAsstText.value : "#2B2825").toUpperCase(),
+      input_bg_color: existing ? (existing.input_bg_color || null) : null,
+      border_color: existing ? (existing.border_color || null) : null,
+      muted_text_color: existing ? (existing.muted_text_color || null) : null,
+      panel_opacity: existing && Number.isFinite(existing.panel_opacity) ? existing.panel_opacity : 0.96,
+      bubble_radius: existing && Number.isFinite(existing.bubble_radius) ? existing.bubble_radius : 13.0,
+      font_size: existing && Number.isFinite(existing.font_size) ? existing.font_size : 12.5,
+    };
+
+    const res = await invoke("save_custom_theme", { customTheme: themePayload });
+    currentCustomThemes = res.custom_themes || [];
+    if (config) {
+      config.custom_themes = currentCustomThemes;
+      config.theme = res.theme;
+    }
+    closeCustomThemeForm(false);
+    renderThemePickerGrid();
+    applyThemeVisual(res.theme);
+    const verb = isEditing ? "수정 및 적용" : "등록 및 적용";
+    setThemeActionStatus(`✓ '${name}' 테마가 ${verb}되었습니다.`);
+    setTemporaryStatus(`🎨 테마 ${verb}: ${name}`, 3000);
+    return res;
+  }
+
+  function closeCustomThemeForm(restoreSavedTheme = true) {
+    editingCustomThemeId = null;
+    if (customThemeForm) customThemeForm.classList.add("hidden");
+    if (restoreSavedTheme) applyThemeVisual(currentTheme);
+  }
+
+  function renderThemePickerGrid() {
+    if (!themePickerGrid) return;
+    themePickerGrid.innerHTML = "";
+
+    for (const t of BUILTIN_THEMES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "theme-card";
+      btn.dataset.themeId = t.id;
+      btn.innerHTML = `
+        <span class="theme-swatch" style="background:${t.bg}; border-color:${t.border};">
+          <span class="theme-swatch-dot" style="background:${t.accent};"></span>
+        </span>
+        <span class="theme-card-meta">
+          <span class="theme-card-name"></span>
+          <span class="theme-card-desc"></span>
+        </span>
+      `;
+      btn.querySelector(".theme-card-name").textContent = t.name;
+      btn.querySelector(".theme-card-desc").textContent = t.desc;
+      btn.addEventListener("click", () => {
+        closeCustomThemeForm(false);
+        selectThemeImmediately(t.id);
+      });
+      themePickerGrid.appendChild(btn);
+    }
+
+    for (const ct of currentCustomThemes) {
+      const fullId = `custom:${ct.id}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "theme-card";
+      btn.dataset.themeId = fullId;
+      btn.innerHTML = `
+        <span class="theme-swatch" style="background:${ct.bg_color}; border-color:${ct.assistant_bubble_color};">
+          <span class="theme-swatch-dot" style="background:${ct.user_bubble_color || ct.accent_color};"></span>
+        </span>
+        <span class="theme-card-meta">
+          <span class="theme-card-name"></span>
+          <span class="theme-card-desc"></span>
+        </span>
+      `;
+      btn.querySelector(".theme-card-name").textContent = ct.name;
+      btn.querySelector(".theme-card-desc").textContent = ct.author
+        ? `by ${ct.author}`
+        : (ct.description || "사용자 테마");
+
+      const actions = document.createElement("span");
+      actions.className = "theme-card-actions";
+
+      const editBtn = document.createElement("span");
+      editBtn.className = "theme-card-edit";
+      editBtn.title = "사용자 테마 수정";
+      editBtn.textContent = "✎";
+      editBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openCustomThemeForm(ct);
+      });
+      actions.appendChild(editBtn);
+
+      const delBtn = document.createElement("span");
+      delBtn.className = "theme-card-del";
+      delBtn.title = "사용자 테마 삭제";
+      delBtn.textContent = "✕";
+      delBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          if (editingCustomThemeId === ct.id) {
+            closeCustomThemeForm(false);
+          }
+          const res = await invoke("delete_custom_theme", { id: ct.id });
+          currentCustomThemes = res.custom_themes || [];
+          if (config) {
+            config.custom_themes = currentCustomThemes;
+            config.theme = res.theme;
+          }
+          renderThemePickerGrid();
+          applyThemeVisual(res.theme);
+          setThemeActionStatus(`'${ct.name}' 테마를 삭제했습니다.`);
+        } catch (err) {
+          setThemeActionStatus(`테마 삭제 실패: ${err}`, true);
+        }
+      });
+      actions.appendChild(delBtn);
+      btn.appendChild(actions);
+
+      btn.addEventListener("click", () => {
+        closeCustomThemeForm(false);
+        selectThemeImmediately(fullId);
+      });
+      themePickerGrid.appendChild(btn);
+    }
+
+    updateActiveThemeCardHighlight();
+  }
+
+  async function selectThemeImmediately(themeId) {
+    const appliedLocal = applyThemeVisual(themeId);
+    try {
+      const applied = await invoke("set_theme", { theme: appliedLocal });
+      applyThemeVisual(applied);
+      if (config) config.theme = applied;
+      const label = getThemeDisplayName(applied);
+      setThemeActionStatus(`✓ '${label}' 테마가 즉시 적용되었습니다.`);
+      setTemporaryStatus(`🎨 테마 적용: ${label}`, 2500);
+    } catch (err) {
+      setThemeActionStatus(`테마 적용 실패: ${err}`, true);
+    }
+  }
+
   function clampRange(val, minVal, maxVal, fallbackVal) {
     const parsed = Number.parseFloat(val);
     if (!Number.isFinite(parsed)) return fallbackVal;
@@ -625,6 +1130,13 @@
       }
       updateProviderSectionVisibility();
 
+      // Theme
+      currentCustomThemes = data.custom_themes || [];
+      renderThemePickerGrid();
+      applyThemeVisual(data.theme || "warm-paper");
+      closeCustomThemeForm(false);
+      setThemeActionStatus("");
+
       // Sampling params (Temperature / Top-P / Min-P)
       const tempVal = clampTemperature(data.temperature ?? 0.7);
       const topPVal = clampTopP(data.top_p ?? 0.9);
@@ -692,9 +1204,21 @@
   function closeSettingsModal() {
     settingsModal.classList.add("hidden");
     customPresetForm.classList.add("hidden");
+    if (customThemeForm && !customThemeForm.classList.contains("hidden")) {
+      closeCustomThemeForm(true);
+    }
   }
 
   async function saveSettingsFromModal() {
+    if (customThemeForm && !customThemeForm.classList.contains("hidden")) {
+      try {
+        await commitCustomThemeFromForm();
+      } catch (err) {
+        setThemeActionStatus(`사용자 테마 저장 실패: ${err}`, true);
+        return;
+      }
+    }
+
     let activeProvider = "gemini";
     if (radioOpenai && radioOpenai.checked) {
       activeProvider = "openai";
@@ -706,6 +1230,8 @@
 
     const payload = {
       active_provider: activeProvider,
+      theme: currentTheme || "warm-paper",
+      custom_themes: currentCustomThemes,
       temperature: cfgTemperatureNum ? clampTemperature(cfgTemperatureNum.value) : 0.7,
       top_p: cfgTopPNum ? clampTopP(cfgTopPNum.value) : 0.9,
       min_p: cfgMinPNum ? clampMinP(cfgMinPNum.value) : 0.05,
@@ -1028,6 +1554,114 @@
     if (radioClaude) radioClaude.addEventListener("change", updateProviderSectionVisibility);
     if (radioLocal) radioLocal.addEventListener("change", updateProviderSectionVisibility);
 
+    if (btnAddCustomTheme && customThemeForm) {
+      btnAddCustomTheme.addEventListener("click", () => {
+        if (!customThemeForm.classList.contains("hidden") && editingCustomThemeId === null) {
+          closeCustomThemeForm(true);
+        } else {
+          openCustomThemeForm(null);
+        }
+      });
+    }
+
+    const previewCustomThemeInputs = () => {
+      syncCustomThemeHexLabels();
+      if (
+        !customThemeBg ||
+        !customThemeText ||
+        !customThemeUserBg ||
+        !customThemeUserText ||
+        !customThemeAsstBg ||
+        !customThemeAsstText
+      ) {
+        return;
+      }
+      const existing = editingCustomThemeId
+        ? currentCustomThemes.find((t) => t.id === editingCustomThemeId)
+        : null;
+      applyCustomThemePreview({
+        ...(existing || {}),
+        bg_color: customThemeBg.value.toUpperCase(),
+        text_color: customThemeText.value.toUpperCase(),
+        accent_color: customThemeUserBg.value.toUpperCase(),
+        user_bubble_color: customThemeUserBg.value.toUpperCase(),
+        user_bubble_text_color: customThemeUserText.value.toUpperCase(),
+        assistant_bubble_color: customThemeAsstBg.value.toUpperCase(),
+        assistant_bubble_text_color: customThemeAsstText.value.toUpperCase(),
+      });
+    };
+
+    [
+      customThemeBg,
+      customThemeText,
+      customThemeUserBg,
+      customThemeUserText,
+      customThemeAsstBg,
+      customThemeAsstText,
+    ].forEach((el) => {
+      if (el) el.addEventListener("input", previewCustomThemeInputs);
+    });
+
+    if (btnCancelCustomTheme) {
+      btnCancelCustomTheme.addEventListener("click", () => {
+        closeCustomThemeForm(true);
+      });
+    }
+
+    if (btnSaveCustomTheme) {
+      btnSaveCustomTheme.addEventListener("click", async () => {
+        try {
+          await commitCustomThemeFromForm();
+        } catch (err) {
+          setThemeActionStatus(`사용자 테마 저장 실패: ${err}`, true);
+        }
+      });
+    }
+
+    if (btnDownloadThemeTemplate) {
+      btnDownloadThemeTemplate.addEventListener("click", async () => {
+        try {
+          const savedPath = await invoke("export_theme_template", {
+            baseTheme: currentTheme,
+          });
+          setThemeActionStatus(`✓ 템플릿 저장됨: ${savedPath}`);
+          setTemporaryStatus("⬇ 테마 템플릿 다운로드 완료", 3000);
+        } catch (err) {
+          setThemeActionStatus(`템플릿 저장 실패: ${err}`, true);
+        }
+      });
+    }
+
+    if (btnImportTheme && themeFileInput) {
+      btnImportTheme.addEventListener("click", () => {
+        themeFileInput.value = "";
+        themeFileInput.click();
+      });
+
+      themeFileInput.addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          const jsonContent = await file.text();
+          const res = await invoke("import_theme_file", { jsonContent });
+          currentCustomThemes = res.custom_themes || [];
+          if (config) {
+            config.custom_themes = currentCustomThemes;
+            config.theme = res.theme;
+          }
+          renderThemePickerGrid();
+          applyThemeVisual(res.theme);
+          const appliedName = res.applied_name || getThemeDisplayName(res.theme);
+          setThemeActionStatus(`✓ '${appliedName}' 테마 파일이 적용되었습니다.`);
+          setTemporaryStatus(`🎨 테마 적용: ${appliedName}`, 3500);
+        } catch (err) {
+          setThemeActionStatus(`테마 적용 실패: ${err}`, true);
+        } finally {
+          themeFileInput.value = "";
+        }
+      });
+    }
+
     function bindSamplingControl(rangeEl, numEl, minVal, maxVal, clampFn) {
       if (rangeEl) {
         rangeEl.addEventListener("input", (e) => {
@@ -1305,6 +1939,8 @@
       const initData = await invoke("get_initial_data");
       profile = initData.profile;
       config = initData.config;
+      currentCustomThemes = config?.custom_themes || [];
+      applyThemeVisual(config?.theme || "warm-paper");
       hasBackup = initData.has_backup;
       allEmojis = initData.all_emojis || [];
 

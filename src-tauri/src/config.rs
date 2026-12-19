@@ -117,6 +117,390 @@ impl Default for LocalConfig {
     }
 }
 
+pub const VALID_THEMES: &[&str] = &[
+    "warm-paper",
+    "sage-mist",
+    "lavender-paper",
+    "soft-slate",
+    "obsidian-black",
+];
+
+pub fn default_panel_opacity() -> f64 {
+    0.96
+}
+
+pub fn default_bubble_radius() -> f64 {
+    13.0
+}
+
+pub fn default_font_size() -> f64 {
+    12.5
+}
+
+fn default_theme_pack_format() -> String {
+    "d-tok-theme-v1".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CustomTheme {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    pub bg_color: String,
+    pub text_color: String,
+    pub accent_color: String,
+    pub assistant_bubble_color: String,
+    #[serde(default)]
+    pub user_bubble_color: Option<String>,
+    #[serde(default)]
+    pub user_bubble_text_color: Option<String>,
+    #[serde(default)]
+    pub assistant_bubble_text_color: Option<String>,
+    #[serde(default)]
+    pub input_bg_color: Option<String>,
+    #[serde(default)]
+    pub border_color: Option<String>,
+    #[serde(default)]
+    pub muted_text_color: Option<String>,
+    #[serde(default = "default_panel_opacity")]
+    pub panel_opacity: f64,
+    #[serde(default = "default_bubble_radius")]
+    pub bubble_radius: f64,
+    #[serde(default = "default_font_size")]
+    pub font_size: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemePackColors {
+    pub background: String,
+    pub text: String,
+    pub accent: String,
+    pub assistant_bubble: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_bubble: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_bubble_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_bubble_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemePackStyle {
+    #[serde(default = "default_panel_opacity")]
+    pub panel_opacity: f64,
+    #[serde(default = "default_bubble_radius")]
+    pub bubble_radius: f64,
+    #[serde(default = "default_font_size")]
+    pub font_size: f64,
+}
+
+impl Default for ThemePackStyle {
+    fn default() -> Self {
+        Self {
+            panel_opacity: default_panel_opacity(),
+            bubble_radius: default_bubble_radius(),
+            font_size: default_font_size(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ThemePackFile {
+    #[serde(default = "default_theme_pack_format")]
+    pub format: String,
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    pub colors: ThemePackColors,
+    #[serde(default)]
+    pub style: ThemePackStyle,
+}
+
+pub fn default_theme() -> String {
+    "warm-paper".to_string()
+}
+
+pub fn is_valid_hex_color(val: &str) -> bool {
+    let trimmed = val.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub fn sanitize_hex_color(val: &str, fallback: &str) -> String {
+    let trimmed = val.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!("#{}", hex.to_uppercase())
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn sanitize_optional_hex(val: Option<&str>) -> Option<String> {
+    let raw = val?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if is_valid_hex_color(raw) {
+        Some(sanitize_hex_color(raw, "#000000"))
+    } else {
+        None
+    }
+}
+
+fn sanitize_theme_id(raw: &str) -> String {
+    let filtered: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(40)
+        .collect();
+    filtered
+}
+
+pub fn sanitize_custom_theme(theme: &CustomTheme) -> CustomTheme {
+    let id = sanitize_theme_id(&theme.id);
+    let name = {
+        let n = theme.name.trim();
+        if n.is_empty() {
+            "내 테마".to_string()
+        } else {
+            n.chars().take(28).collect()
+        }
+    };
+    let panel_opacity = if theme.panel_opacity.is_finite() {
+        (theme.panel_opacity.clamp(0.75, 1.0) * 100.0).round() / 100.0
+    } else {
+        default_panel_opacity()
+    };
+    let bubble_radius = if theme.bubble_radius.is_finite() {
+        (theme.bubble_radius.clamp(4.0, 22.0) * 10.0).round() / 10.0
+    } else {
+        default_bubble_radius()
+    };
+    let font_size = if theme.font_size.is_finite() {
+        (theme.font_size.clamp(11.0, 16.0) * 10.0).round() / 10.0
+    } else {
+        default_font_size()
+    };
+
+    CustomTheme {
+        id,
+        name,
+        author: theme.author.trim().chars().take(28).collect(),
+        description: theme.description.trim().chars().take(48).collect(),
+        bg_color: sanitize_hex_color(&theme.bg_color, "#F6F3EC"),
+        text_color: sanitize_hex_color(&theme.text_color, "#2B2825"),
+        accent_color: sanitize_hex_color(&theme.accent_color, "#446A9E"),
+        assistant_bubble_color: sanitize_hex_color(&theme.assistant_bubble_color, "#EAE4D9"),
+        user_bubble_color: sanitize_optional_hex(theme.user_bubble_color.as_deref()),
+        user_bubble_text_color: sanitize_optional_hex(theme.user_bubble_text_color.as_deref()),
+        assistant_bubble_text_color: sanitize_optional_hex(
+            theme.assistant_bubble_text_color.as_deref(),
+        ),
+        input_bg_color: sanitize_optional_hex(theme.input_bg_color.as_deref()),
+        border_color: sanitize_optional_hex(theme.border_color.as_deref()),
+        muted_text_color: sanitize_optional_hex(theme.muted_text_color.as_deref()),
+        panel_opacity,
+        bubble_radius,
+        font_size,
+    }
+}
+
+pub fn parse_theme_pack_json(raw_json: &str) -> Result<CustomTheme, String> {
+    let pack: ThemePackFile = serde_json::from_str(raw_json)
+        .map_err(|e| format!("테마 JSON 형식이 올바르지 않습니다: {}", e))?;
+
+    let name = pack.name.trim();
+    if name.is_empty() {
+        return Err("테마 파일에 `name` 항목이 비어 있습니다.".to_string());
+    }
+
+    for (field, val) in [
+        ("colors.background", &pack.colors.background),
+        ("colors.text", &pack.colors.text),
+        ("colors.accent", &pack.colors.accent),
+        ("colors.assistant_bubble", &pack.colors.assistant_bubble),
+    ] {
+        if !is_valid_hex_color(val) {
+            return Err(format!(
+                "`{}` 색상 값('{}')은 #RRGGBB 형식이어야 합니다. (예: #F6F3EC)",
+                field, val
+            ));
+        }
+    }
+
+    for (field, opt) in [
+        ("colors.user_bubble", pack.colors.user_bubble.as_deref()),
+        (
+            "colors.user_bubble_text",
+            pack.colors.user_bubble_text.as_deref(),
+        ),
+        (
+            "colors.assistant_bubble_text",
+            pack.colors.assistant_bubble_text.as_deref(),
+        ),
+        (
+            "colors.input_background",
+            pack.colors.input_background.as_deref(),
+        ),
+        ("colors.border", pack.colors.border.as_deref()),
+        ("colors.muted_text", pack.colors.muted_text.as_deref()),
+    ] {
+        if let Some(v) = opt {
+            if !v.trim().is_empty() && !is_valid_hex_color(v) {
+                return Err(format!(
+                    "`{}` 색상 값('{}')은 #RRGGBB 형식이어야 합니다.",
+                    field, v
+                ));
+            }
+        }
+    }
+
+    let candidate = CustomTheme {
+        id: pack.id,
+        name: pack.name,
+        author: pack.author,
+        description: pack.description,
+        bg_color: pack.colors.background,
+        text_color: pack.colors.text,
+        accent_color: pack.colors.accent,
+        assistant_bubble_color: pack.colors.assistant_bubble,
+        user_bubble_color: pack.colors.user_bubble,
+        user_bubble_text_color: pack.colors.user_bubble_text,
+        assistant_bubble_text_color: pack.colors.assistant_bubble_text,
+        input_bg_color: pack.colors.input_background,
+        border_color: pack.colors.border,
+        muted_text_color: pack.colors.muted_text,
+        panel_opacity: pack.style.panel_opacity,
+        bubble_radius: pack.style.bubble_radius,
+        font_size: pack.style.font_size,
+    };
+
+    Ok(sanitize_custom_theme(&candidate))
+}
+
+pub fn build_theme_template_json(base_theme: &str, custom_themes: &[CustomTheme]) -> String {
+    let pack = if let Some(cid) = base_theme.strip_prefix("custom:") {
+        if let Some(ct) = custom_themes.iter().find(|t| t.id == cid) {
+            ThemePackFile {
+                format: default_theme_pack_format(),
+                id: format!("{}-copy", ct.id),
+                name: format!("{} (커스텀)", ct.name),
+                author: ct.author.clone(),
+                description: if ct.description.is_empty() {
+                    "내가 만든 d-tok 테마".to_string()
+                } else {
+                    ct.description.clone()
+                },
+                colors: ThemePackColors {
+                    background: ct.bg_color.clone(),
+                    text: ct.text_color.clone(),
+                    accent: ct.accent_color.clone(),
+                    assistant_bubble: ct.assistant_bubble_color.clone(),
+                    user_bubble: Some(
+                        ct.user_bubble_color
+                            .clone()
+                            .unwrap_or_else(|| ct.accent_color.clone()),
+                    ),
+                    user_bubble_text: ct.user_bubble_text_color.clone(),
+                    assistant_bubble_text: ct.assistant_bubble_text_color.clone(),
+                    input_background: ct.input_bg_color.clone(),
+                    border: ct.border_color.clone(),
+                    muted_text: ct.muted_text_color.clone(),
+                },
+                style: ThemePackStyle {
+                    panel_opacity: ct.panel_opacity,
+                    bubble_radius: ct.bubble_radius,
+                    font_size: ct.font_size,
+                },
+            }
+        } else {
+            default_theme_pack_template("warm-paper")
+        }
+    } else {
+        default_theme_pack_template(base_theme)
+    };
+
+    serde_json::to_string_pretty(&pack).unwrap_or_else(|_| "{}".to_string())
+}
+
+fn default_theme_pack_template(base_theme: &str) -> ThemePackFile {
+    let (bg, text, accent, asst, user_text, input_bg, border, muted) = match base_theme {
+        "sage-mist" => (
+            "#ECF2EC", "#202D24", "#3B745D", "#DDE8DE", "#F4FAF6", "#F9FCF9", "#C5D5C7", "#697D6F",
+        ),
+        "lavender-paper" => (
+            "#F1F0F7", "#272536", "#5B65B0", "#E4E2F0", "#F8F7FC", "#FBFAFE", "#CFCDE0", "#74708C",
+        ),
+        "soft-slate" => (
+            "#2B2F3A", "#DDD9D0", "#6689CC", "#3A3F4D", "#F2EFE9", "#363B48", "#4A5163", "#A4A19B",
+        ),
+        "obsidian-black" => (
+            "#16171C", "#F5F5F7", "#5E84E2", "#2C2D35", "#FFFFFF", "#25262E", "#343742", "#9A9AA6",
+        ),
+        _ => (
+            "#F6F3EC", "#2B2825", "#446A9E", "#EAE4D9", "#FAF8F4", "#FFFDF8", "#D6CEBF", "#7C7469",
+        ),
+    };
+
+    ThemePackFile {
+        format: default_theme_pack_format(),
+        id: "my-custom-theme".to_string(),
+        name: "나만의 d-tok 테마".to_string(),
+        author: "MyName".to_string(),
+        description: "직접 색상을 수정해서 적용하는 커스텀 테마".to_string(),
+        colors: ThemePackColors {
+            background: bg.to_string(),
+            text: text.to_string(),
+            accent: accent.to_string(),
+            assistant_bubble: asst.to_string(),
+            user_bubble: Some(accent.to_string()),
+            user_bubble_text: Some(user_text.to_string()),
+            assistant_bubble_text: Some(text.to_string()),
+            input_background: Some(input_bg.to_string()),
+            border: Some(border.to_string()),
+            muted_text: Some(muted.to_string()),
+        },
+        style: ThemePackStyle::default(),
+    }
+}
+
+pub fn sanitize_theme(val: &str) -> String {
+    let clean = val.trim();
+    if VALID_THEMES.contains(&clean) {
+        clean.to_string()
+    } else {
+        default_theme()
+    }
+}
+
+pub fn sanitize_theme_with_custom(val: &str, custom_themes: &[CustomTheme]) -> String {
+    let clean = val.trim();
+    if VALID_THEMES.contains(&clean) {
+        return clean.to_string();
+    }
+    if let Some(cid) = clean.strip_prefix("custom:") {
+        if custom_themes.iter().any(|t| t.id == cid) {
+            return clean.to_string();
+        }
+    }
+    default_theme()
+}
+
 pub fn default_temperature() -> f64 {
     0.7
 }
@@ -153,6 +537,10 @@ pub fn sanitize_min_p(val: f64) -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub active_provider: String, // "gemini" / "cloud", "openai", "claude", "local"
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub custom_themes: Vec<CustomTheme>,
     #[serde(default = "default_temperature")]
     pub temperature: f64,
     #[serde(default = "default_top_p")]
@@ -173,6 +561,8 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             active_provider: "cloud".to_string(),
+            theme: default_theme(),
+            custom_themes: Vec::new(),
             temperature: default_temperature(),
             top_p: default_top_p(),
             min_p: default_min_p(),
@@ -512,9 +902,58 @@ mod tests {
     }
 
     #[test]
+    fn test_sanitize_theme() {
+        assert_eq!(sanitize_theme("warm-paper"), "warm-paper");
+        assert_eq!(sanitize_theme("obsidian-black"), "obsidian-black");
+        assert_eq!(sanitize_theme("sage-mist"), "sage-mist");
+        assert_eq!(sanitize_theme("unknown-theme"), "warm-paper");
+        assert_eq!(sanitize_theme(""), "warm-paper");
+
+        let custom = vec![CustomTheme {
+            id: "123".to_string(),
+            name: "모카".to_string(),
+            author: String::new(),
+            description: String::new(),
+            bg_color: "#f4efe6".to_string(),
+            text_color: "#2b2825".to_string(),
+            accent_color: "#446a9e".to_string(),
+            assistant_bubble_color: "invalid".to_string(),
+            user_bubble_color: None,
+            user_bubble_text_color: None,
+            assistant_bubble_text_color: None,
+            input_bg_color: None,
+            border_color: None,
+            muted_text_color: None,
+            panel_opacity: 0.96,
+            bubble_radius: 13.0,
+            font_size: 12.5,
+        }];
+        assert_eq!(
+            sanitize_theme_with_custom("custom:123", &custom),
+            "custom:123"
+        );
+        assert_eq!(
+            sanitize_theme_with_custom("custom:999", &custom),
+            "warm-paper"
+        );
+        let clean_ct = sanitize_custom_theme(&custom[0]);
+        assert_eq!(clean_ct.bg_color, "#F4EFE6");
+        assert_eq!(clean_ct.assistant_bubble_color, "#EAE4D9");
+
+        let tpl = build_theme_template_json("warm-paper", &[]);
+        let parsed = parse_theme_pack_json(&tpl).expect("template json should parse cleanly");
+        assert_eq!(parsed.bg_color, "#F6F3EC");
+        assert_eq!(parsed.panel_opacity, 0.96);
+
+        let bad_json = r##"{"name":"x","colors":{"background":"not-a-hex","text":"#111111","accent":"#222222","assistant_bubble":"#333333"}}"##;
+        assert!(parse_theme_pack_json(bad_json).is_err());
+    }
+
+    #[test]
     fn test_app_config_deserializes_without_temperature() {
         let legacy_json = r#"{"active_provider":"cloud"}"#;
         let cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(cfg.theme, "warm-paper");
         assert_eq!(cfg.temperature, default_temperature());
         assert_eq!(cfg.top_p, default_top_p());
         assert_eq!(cfg.min_p, default_min_p());

@@ -11,10 +11,11 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::config::{
-    AppConfig, EmojiItem, MAX_RENDER_BUBBLES, get_all_emojis, get_anthropic_api_key,
-    get_emoji_data_url, get_gemini_api_key, get_openai_api_key, load_config, sanitize_min_p,
-    sanitize_temperature, sanitize_top_p, save_config, update_anthropic_api_key,
-    update_gemini_api_key, update_openai_api_key,
+    AppConfig, CustomTheme, EmojiItem, MAX_RENDER_BUBBLES, build_theme_template_json,
+    get_all_emojis, get_anthropic_api_key, get_emoji_data_url, get_gemini_api_key,
+    get_openai_api_key, load_config, parse_theme_pack_json, sanitize_custom_theme, sanitize_min_p,
+    sanitize_temperature, sanitize_theme_with_custom, sanitize_top_p, save_config,
+    update_anthropic_api_key, update_gemini_api_key, update_openai_api_key,
 };
 use crate::llm::{LlmResult, execute_chat_turn};
 use crate::music::{
@@ -277,6 +278,10 @@ fn resize_window_for_mode(
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SettingsPayload {
     pub active_provider: String,
+    #[serde(default = "crate::config::default_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub custom_themes: Vec<CustomTheme>,
     #[serde(default = "crate::config::default_temperature")]
     pub temperature: f64,
     #[serde(default = "crate::config::default_top_p")]
@@ -316,8 +321,11 @@ fn get_settings() -> SettingsPayload {
     let gemini_key = get_gemini_api_key();
     let openai_key = get_openai_api_key(Some(&cfg.openai));
     let claude_key = get_anthropic_api_key(Some(&cfg.claude));
+    let resolved_theme = sanitize_theme_with_custom(&cfg.theme, &cfg.custom_themes);
     SettingsPayload {
         active_provider: cfg.active_provider,
+        theme: resolved_theme,
+        custom_themes: cfg.custom_themes,
         temperature: sanitize_temperature(cfg.temperature),
         top_p: sanitize_top_p(cfg.top_p),
         min_p: sanitize_min_p(cfg.min_p),
@@ -344,6 +352,117 @@ pub struct SamplingParamsPayload {
     pub temperature: f64,
     pub top_p: f64,
     pub min_p: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CustomThemeMutationResult {
+    pub theme: String,
+    pub custom_themes: Vec<CustomTheme>,
+    #[serde(default)]
+    pub applied_name: String,
+}
+
+#[tauri::command]
+fn set_theme(theme: String) -> String {
+    let mut cfg = load_config();
+    let clean = sanitize_theme_with_custom(&theme, &cfg.custom_themes);
+    cfg.theme = clean.clone();
+    save_config(&cfg);
+    clean
+}
+
+#[tauri::command]
+fn export_theme_template(base_theme: Option<String>) -> Result<String, String> {
+    let cfg = load_config();
+    let base = base_theme.unwrap_or_else(|| cfg.theme.clone());
+    let json_content = build_theme_template_json(&base, &cfg.custom_themes);
+
+    let home = std::env::var("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| crate::storage::get_data_dir());
+    let downloads_dir = home.join("Downloads");
+    let target_dir = if downloads_dir.exists() {
+        downloads_dir
+    } else {
+        let desktop_dir = home.join("Desktop");
+        if desktop_dir.exists() {
+            desktop_dir
+        } else {
+            crate::storage::get_data_dir()
+        }
+    };
+
+    let target_path = target_dir.join("d-tok-theme-template.dtoktheme");
+    std::fs::write(&target_path, json_content)
+        .map_err(|e| format!("테마 템플릿 저장에 실패했습니다: {}", e))?;
+
+    Ok(target_path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn import_theme_file(json_content: String) -> Result<CustomThemeMutationResult, String> {
+    let mut cleaned = parse_theme_pack_json(&json_content)?;
+    if cleaned.id.is_empty() {
+        cleaned.id = format!("theme-{}", Local::now().timestamp_millis());
+    }
+
+    let mut cfg = load_config();
+    if let Some(existing) = cfg.custom_themes.iter_mut().find(|t| t.id == cleaned.id) {
+        *existing = cleaned.clone();
+    } else {
+        if cfg.custom_themes.len() >= 20 {
+            return Err("사용자 테마는 최대 20개까지 저장할 수 있습니다.".to_string());
+        }
+        cfg.custom_themes.push(cleaned.clone());
+    }
+
+    cfg.theme = format!("custom:{}", cleaned.id);
+    save_config(&cfg);
+    Ok(CustomThemeMutationResult {
+        theme: cfg.theme,
+        custom_themes: cfg.custom_themes,
+        applied_name: cleaned.name,
+    })
+}
+
+#[tauri::command]
+fn save_custom_theme(custom_theme: CustomTheme) -> Result<CustomThemeMutationResult, String> {
+    let mut cleaned = sanitize_custom_theme(&custom_theme);
+    if cleaned.id.is_empty() {
+        cleaned.id = format!("theme-{}", Local::now().timestamp_millis());
+    }
+
+    let mut cfg = load_config();
+    if let Some(existing) = cfg.custom_themes.iter_mut().find(|t| t.id == cleaned.id) {
+        *existing = cleaned.clone();
+    } else {
+        if cfg.custom_themes.len() >= 20 {
+            return Err("사용자 테마는 최대 20개까지 저장할 수 있습니다.".to_string());
+        }
+        cfg.custom_themes.push(cleaned.clone());
+    }
+
+    cfg.theme = format!("custom:{}", cleaned.id);
+    save_config(&cfg);
+    Ok(CustomThemeMutationResult {
+        theme: cfg.theme,
+        custom_themes: cfg.custom_themes,
+        applied_name: cleaned.name,
+    })
+}
+
+#[tauri::command]
+fn delete_custom_theme(id: String) -> CustomThemeMutationResult {
+    let target_id = id.trim();
+    let mut cfg = load_config();
+    cfg.custom_themes.retain(|t| t.id != target_id);
+    cfg.theme = sanitize_theme_with_custom(&cfg.theme, &cfg.custom_themes);
+    save_config(&cfg);
+    CustomThemeMutationResult {
+        theme: cfg.theme,
+        custom_themes: cfg.custom_themes,
+        applied_name: String::new(),
+    }
 }
 
 #[tauri::command]
@@ -376,6 +495,15 @@ fn set_sampling_params(temperature: f64, top_p: f64, min_p: f64) -> SamplingPara
 fn save_settings(settings: SettingsPayload) -> AppConfig {
     let mut cfg = load_config();
     cfg.active_provider = settings.active_provider;
+    let cleaned_custom_themes: Vec<CustomTheme> = settings
+        .custom_themes
+        .iter()
+        .map(sanitize_custom_theme)
+        .filter(|t| !t.id.is_empty())
+        .take(20)
+        .collect();
+    cfg.custom_themes = cleaned_custom_themes;
+    cfg.theme = sanitize_theme_with_custom(&settings.theme, &cfg.custom_themes);
     cfg.temperature = sanitize_temperature(settings.temperature);
     cfg.top_p = sanitize_top_p(settings.top_p);
     cfg.min_p = sanitize_min_p(settings.min_p);
@@ -484,6 +612,11 @@ pub fn run() {
             get_emoji,
             resize_window_for_mode,
             get_settings,
+            set_theme,
+            save_custom_theme,
+            export_theme_template,
+            import_theme_file,
+            delete_custom_theme,
             set_temperature,
             set_sampling_params,
             save_settings,
