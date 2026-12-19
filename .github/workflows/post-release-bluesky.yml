@@ -49,9 +49,10 @@ jobs:
           esac
 
           TAGS="#dtok #Tauri #Rust #AI"
-          PREFIX=$'New release: '"${HEADER_TITLE}"$'\n\nDetails & downloads:\n'
+          PREFIX=$'🚀 New release: '"${HEADER_TITLE}"$'\n\nDetails & downloads:\n'
           TEXT="${PREFIX}${RELEASE_URL}"$'\n\n'"${TAGS}"
           CREATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          CARD_DESC="New GitHub release for ${REPO_NAME} (${RELEASE_TAG})."
 
           # 3. URL 링크 및 해시태그가 클릭되도록 UTF-8 바이트 오프셋 facet 계산
           URL_START=$(printf "%s" "$PREFIX" | wc -c | tr -d ' ')
@@ -74,6 +75,9 @@ jobs:
             --arg repo "$DID" \
             --arg text "$TEXT" \
             --arg createdAt "$CREATED_AT" \
+            --arg url "$RELEASE_URL" \
+            --arg cardTitle "$HEADER_TITLE" \
+            --arg cardDesc "$CARD_DESC" \
             --argjson facets "$FACETS" \
             '{
               repo: $repo,
@@ -82,7 +86,15 @@ jobs:
                 "$type": "app.bsky.feed.post",
                 text: $text,
                 createdAt: $createdAt,
-                facets: $facets
+                facets: $facets,
+                embed: {
+                  "$type": "app.bsky.embed.external",
+                  external: {
+                    uri: $url,
+                    title: $cardTitle,
+                    description: $cardDesc
+                  }
+                }
               }
             }')
 
