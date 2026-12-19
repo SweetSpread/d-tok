@@ -1,0 +1,80 @@
+name: Post Release to Bluesky
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  post-to-bluesky:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release note to Bluesky
+        env:
+          BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
+          BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+        run: |
+          set -euo pipefail
+
+          # 1. 세션(액세스 토큰, DID) 발급
+          HANDLE="${BSKY_HANDLE#@}"
+          SESSION=$(curl -sSf -X POST "https://bsky.social/xrpc/com.atproto.server.createSession" \
+            -H "Content-Type: application/json" \
+            -d "$(jq -n --arg id "$HANDLE" --arg pw "$BSKY_APP_PASSWORD" '{identifier: $id, password: $pw}')")
+
+          ACCESS_JWT=$(echo "$SESSION" | jq -r '.accessJwt')
+          DID=$(echo "$SESSION" | jq -r '.did')
+
+          # 2. 포스팅 본문 구성 (300자 제한 대응)
+          TITLE="${RELEASE_NAME:-$RELEASE_TAG}"
+          case "$TITLE" in
+            "${REPO_NAME}"*) HEADER_TITLE="$TITLE" ;;
+            *) HEADER_TITLE="${REPO_NAME} ${TITLE}" ;;
+          esac
+
+          TAGS="#dtok #Tauri #Rust #AI"
+          PREFIX=$'New release: '"${HEADER_TITLE}"$'\n\nDetails & downloads:\n'
+          TEXT="${PREFIX}${RELEASE_URL}"$'\n\n'"${TAGS}"
+          CREATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          # 3. URL 링크 및 해시태그가 클릭되도록 UTF-8 바이트 오프셋 facet 계산
+          URL_START=$(printf "%s" "$PREFIX" | wc -c | tr -d ' ')
+          URL_LEN=$(printf "%s" "$RELEASE_URL" | wc -c | tr -d ' ')
+          URL_END=$((URL_START + URL_LEN))
+
+          FACETS=$(jq -n --arg url "$RELEASE_URL" --argjson s "$URL_START" --argjson e "$URL_END" \
+            '[{index:{byteStart:$s,byteEnd:$e},features:[{"$type":"app.bsky.richtext.facet#link",uri:$url}]}]')
+
+          CURSOR=$((URL_END + 2))
+          for TAG in $TAGS; do
+            TAG_LEN=$(printf "%s" "$TAG" | wc -c | tr -d ' ')
+            TAG_END=$((CURSOR + TAG_LEN))
+            FACETS=$(echo "$FACETS" | jq --arg tag "${TAG#\#}" --argjson s "$CURSOR" --argjson e "$TAG_END" \
+              '. + [{index:{byteStart:$s,byteEnd:$e},features:[{"$type":"app.bsky.richtext.facet#tag",tag:$tag}]}]')
+            CURSOR=$((TAG_END + 1))
+          done
+
+          PAYLOAD=$(jq -n \
+            --arg repo "$DID" \
+            --arg text "$TEXT" \
+            --arg createdAt "$CREATED_AT" \
+            --argjson facets "$FACETS" \
+            '{
+              repo: $repo,
+              collection: "app.bsky.feed.post",
+              record: {
+                "$type": "app.bsky.feed.post",
+                text: $text,
+                createdAt: $createdAt,
+                facets: $facets
+              }
+            }')
+
+          # 4. 블루스카이 발행
+          curl -sSf -X POST "https://bsky.social/xrpc/com.atproto.repo.createRecord" \
+            -H "Authorization: Bearer ${ACCESS_JWT}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" | jq '{uri, cid}'
