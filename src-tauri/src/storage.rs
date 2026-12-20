@@ -101,7 +101,7 @@ pub fn get_profile_path() -> PathBuf {
     get_data_dir().join("dtok_profile.json")
 }
 
-pub fn load_profile() -> UserProfile {
+pub fn load_profile_json() -> UserProfile {
     let path = get_profile_path();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -113,7 +113,21 @@ pub fn load_profile() -> UserProfile {
     UserProfile::default()
 }
 
+pub fn load_profile() -> UserProfile {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(Some(prof)) = crate::db::pg_kv_get::<UserProfile>("profile") {
+            return prof;
+        }
+    }
+    load_profile_json()
+}
+
 pub fn save_profile(profile: &UserProfile) {
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_kv_set("profile", profile).is_ok()
+    {
+        return;
+    }
     let path = get_profile_path();
     if let Ok(content) = serde_json::to_string_pretty(profile) {
         let _ = fs::write(path, content);
@@ -135,7 +149,7 @@ pub fn get_session_path() -> PathBuf {
     get_data_dir().join("dtok_session.json")
 }
 
-pub fn load_session_info() -> SessionInfo {
+pub fn load_session_info_json() -> SessionInfo {
     let path = get_session_path();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -145,6 +159,15 @@ pub fn load_session_info() -> SessionInfo {
         }
     }
     SessionInfo::default()
+}
+
+pub fn load_session_info() -> SessionInfo {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(Some(info)) = crate::db::pg_kv_get::<SessionInfo>("session") {
+            return info;
+        }
+    }
+    load_session_info_json()
 }
 
 pub fn save_shutdown_time() {
@@ -157,6 +180,11 @@ pub fn save_shutdown_time() {
         last_shutdown: now.format("%Y-%m-%d %H:%M").to_string(),
         last_uptime_minutes: uptime_min,
     };
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_kv_set("session", &session).is_ok()
+    {
+        return;
+    }
     let path = get_session_path();
     if let Ok(content) = serde_json::to_string_pretty(&session) {
         let _ = fs::write(path, content);
@@ -192,7 +220,7 @@ pub fn get_alarm_path() -> PathBuf {
     get_data_dir().join("dtok_alarms.json")
 }
 
-pub fn load_alarms() -> Vec<AlarmItem> {
+pub fn load_alarms_json() -> Vec<AlarmItem> {
     let path = get_alarm_path();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -204,7 +232,21 @@ pub fn load_alarms() -> Vec<AlarmItem> {
     Vec::new()
 }
 
+pub fn load_alarms() -> Vec<AlarmItem> {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(alarms) = crate::db::pg_load_alarms() {
+            return alarms;
+        }
+    }
+    load_alarms_json()
+}
+
 pub fn save_alarms(alarms: &[AlarmItem]) {
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_save_alarms(alarms.to_vec()).is_ok()
+    {
+        return;
+    }
     let path = get_alarm_path();
     if let Ok(content) = serde_json::to_string_pretty(alarms) {
         let _ = fs::write(path, content);
@@ -338,6 +380,13 @@ pub fn create_chat_backup() -> Result<String, String> {
     let filename = format!("dtok_chat_log_{}.json", ts);
     let backup_path = dir.join(&filename);
 
+    if crate::config::is_postgres_storage_active() {
+        let logs = crate::db::pg_load_chat_logs().unwrap_or_else(|_| load_chat_log_json_raw());
+        let serialized = serde_json::to_string_pretty(&logs).map_err(|e| e.to_string())?;
+        fs::write(&backup_path, serialized).map_err(|e| e.to_string())?;
+        return Ok(filename);
+    }
+
     let chat_log_path = get_chat_log_path();
     if chat_log_path.exists() {
         fs::copy(&chat_log_path, &backup_path).map_err(|e| e.to_string())?;
@@ -347,20 +396,27 @@ pub fn create_chat_backup() -> Result<String, String> {
     Ok(filename)
 }
 
-pub fn load_chat_log() -> (Vec<ChatMessage>, bool) {
+pub fn load_chat_log_json_raw() -> Vec<ChatMessage> {
     let path = get_chat_log_path();
     if !path.exists() {
-        return (Vec::new(), false);
+        return Vec::new();
     }
-
     let content = match fs::read_to_string(&path) {
         Ok(c) => c,
-        Err(_) => return (Vec::new(), false),
+        Err(_) => return Vec::new(),
     };
+    serde_json::from_str::<Vec<ChatMessage>>(&content).unwrap_or_default()
+}
 
-    let raw_logs: Vec<ChatMessage> = match serde_json::from_str(&content) {
-        Ok(logs) => logs,
-        Err(_) => return (Vec::new(), false),
+pub fn load_chat_log() -> (Vec<ChatMessage>, bool) {
+    let use_pg = crate::config::is_postgres_storage_active();
+    let raw_logs: Vec<ChatMessage> = if use_pg {
+        match crate::db::pg_load_chat_logs() {
+            Ok(logs) => logs,
+            Err(_) => load_chat_log_json_raw(),
+        }
+    } else {
+        load_chat_log_json_raw()
     };
 
     if has_chat_backup() {
@@ -387,8 +443,13 @@ pub fn load_chat_log() -> (Vec<ChatMessage>, bool) {
     }
 
     if forgotten {
-        if let Ok(serialized) = serde_json::to_string_pretty(&valid_logs) {
-            let _ = fs::write(&path, serialized);
+        if use_pg {
+            let _ = crate::db::pg_replace_chat_logs(valid_logs.clone());
+        } else {
+            let path = get_chat_log_path();
+            if let Ok(serialized) = serde_json::to_string_pretty(&valid_logs) {
+                let _ = fs::write(&path, serialized);
+            }
         }
         let mut prof = load_profile();
         prof.has_forgotten_history = true;
@@ -401,12 +462,18 @@ pub fn load_chat_log() -> (Vec<ChatMessage>, bool) {
 }
 
 pub fn append_chat_log(role: &str, content: &str, timestamp: Option<&str>, emotion: Option<&str>) {
-    let (mut logs, _) = load_chat_log();
     let ts = match timestamp {
         Some(t) => t.to_string(),
         None => Local::now().format("%Y-%m-%d %H:%M").to_string(),
     };
 
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_append_chat_log(role, content, &ts, emotion).is_ok()
+    {
+        return;
+    }
+
+    let (mut logs, _) = load_chat_log();
     logs.push(ChatMessage {
         role: role.to_string(),
         content: content.to_string(),
@@ -421,6 +488,12 @@ pub fn append_chat_log(role: &str, content: &str, timestamp: Option<&str>, emoti
 }
 
 pub fn update_chat_log_emotion(target_reply: &str, timestamp: &str, new_emotion: &str) {
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_update_chat_log_emotion(target_reply, timestamp, new_emotion).is_ok()
+    {
+        return;
+    }
+
     let (mut logs, _) = load_chat_log();
     let mut updated = false;
 
@@ -463,7 +536,7 @@ pub fn get_lora_dataset_path() -> PathBuf {
     get_data_dir().join("lora_train_pool.jsonl")
 }
 
-pub fn load_lora_samples() -> Vec<LoraSample> {
+pub fn load_lora_samples_json() -> Vec<LoraSample> {
     let path = get_lora_dataset_path();
     if !path.exists() {
         return Vec::new();
@@ -482,7 +555,21 @@ pub fn load_lora_samples() -> Vec<LoraSample> {
     samples
 }
 
+pub fn load_lora_samples() -> Vec<LoraSample> {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(samples) = crate::db::pg_load_lora_samples() {
+            return samples;
+        }
+    }
+    load_lora_samples_json()
+}
+
 fn write_lora_samples(samples: &[LoraSample]) {
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_write_lora_samples(samples.to_vec()).is_ok()
+    {
+        return;
+    }
     let path = get_lora_dataset_path();
     let mut lines = Vec::new();
     for s in samples {
@@ -627,7 +714,7 @@ pub fn get_memo_path() -> PathBuf {
     get_data_dir().join("dtok_memo.json")
 }
 
-pub fn load_memo_items() -> Vec<MemoItem> {
+pub fn load_memo_items_json() -> Vec<MemoItem> {
     let path = get_memo_path();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -639,6 +726,15 @@ pub fn load_memo_items() -> Vec<MemoItem> {
     Vec::new()
 }
 
+pub fn load_memo_items() -> Vec<MemoItem> {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(items) = crate::db::pg_load_memos() {
+            return items;
+        }
+    }
+    load_memo_items_json()
+}
+
 pub fn save_memo_items(mut items: Vec<MemoItem>) {
     items.sort_by(|a, b| {
         b.confirmed.cmp(&a.confirmed).then_with(|| {
@@ -648,6 +744,12 @@ pub fn save_memo_items(mut items: Vec<MemoItem>) {
         })
     });
     items.truncate(30);
+
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_save_memos(items.clone()).is_ok()
+    {
+        return;
+    }
 
     let path = get_memo_path();
     if let Ok(content) = serde_json::to_string_pretty(&items) {
@@ -774,7 +876,7 @@ pub fn get_context_path() -> PathBuf {
     get_data_dir().join("dtok_context.json")
 }
 
-pub fn load_conversation_context() -> ConversationContext {
+pub fn load_conversation_context_json() -> ConversationContext {
     let path = get_context_path();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -784,6 +886,15 @@ pub fn load_conversation_context() -> ConversationContext {
         }
     }
     ConversationContext::default()
+}
+
+pub fn load_conversation_context() -> ConversationContext {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(Some(ctx)) = crate::db::pg_kv_get::<ConversationContext>("context") {
+            return ctx;
+        }
+    }
+    load_conversation_context_json()
 }
 
 pub fn save_conversation_context(summary: &str) {
@@ -796,6 +907,10 @@ pub fn save_conversation_context(summary: &str) {
         summary: truncated,
         updated_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
     };
+    if crate::config::is_postgres_storage_active() && crate::db::pg_kv_set("context", &ctx).is_ok()
+    {
+        return;
+    }
     let path = get_context_path();
     if let Ok(content) = serde_json::to_string_pretty(&ctx) {
         let _ = fs::write(path, content);
@@ -845,7 +960,7 @@ pub fn get_music_library_path() -> PathBuf {
     get_data_dir().join("dtok_music_library.json")
 }
 
-pub fn load_music_library() -> Option<MusicLibrarySnapshot> {
+pub fn load_music_library_json() -> Option<MusicLibrarySnapshot> {
     let path = get_music_library_path();
     if !path.exists() {
         return None;
@@ -858,13 +973,36 @@ pub fn load_music_library() -> Option<MusicLibrarySnapshot> {
     Some(snap)
 }
 
+pub fn load_music_library() -> Option<MusicLibrarySnapshot> {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(Some(snap)) = crate::db::pg_kv_get::<MusicLibrarySnapshot>("music_library") {
+            if !snap.synced_at.is_empty()
+                || !snap.favorites.is_empty()
+                || !snap.playlists.is_empty()
+            {
+                return Some(snap);
+            }
+            return None;
+        }
+    }
+    load_music_library_json()
+}
+
 pub fn save_music_library(snapshot: &MusicLibrarySnapshot) -> Result<(), String> {
+    if crate::config::is_postgres_storage_active()
+        && crate::db::pg_kv_set("music_library", snapshot).is_ok()
+    {
+        return Ok(());
+    }
     let path = get_music_library_path();
     let content = serde_json::to_string_pretty(snapshot).map_err(|e| e.to_string())?;
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
 pub fn clear_music_library() -> Result<(), String> {
+    if crate::config::is_postgres_storage_active() {
+        let _ = crate::db::pg_kv_delete("music_library");
+    }
     let path = get_music_library_path();
     if path.exists() {
         fs::remove_file(path).map_err(|e| e.to_string())?;

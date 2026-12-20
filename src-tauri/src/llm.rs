@@ -433,7 +433,15 @@ pub async fn execute_chat_turn(
             record_session_exchange(u_msg, &reply);
         }
 
-        let pending_window = if cfg.webhook.enabled && !cfg.webhook.endpoint_url.trim().is_empty() {
+        let webhook_target_configured = if cfg.webhook.transport == "postgres" {
+            !crate::config::resolve_effective_webhook_db_url(&cfg)
+                .trim()
+                .is_empty()
+        } else {
+            !cfg.webhook.endpoint_url.trim().is_empty()
+        };
+
+        let pending_window = if cfg.webhook.enabled && webhook_target_configured {
             get_pending_session_window()
         } else {
             None
@@ -1142,6 +1150,8 @@ struct RawWebhookMoment {
     #[serde(default)]
     reason: Option<String>,
     #[serde(default)]
+    abstract_summary: Option<String>,
+    #[serde(default)]
     turn_count: Option<usize>,
 }
 
@@ -1357,6 +1367,7 @@ async fn update_memo_in_background(
                     &win,
                     category,
                     reason,
+                    moment.abstract_summary.as_deref(),
                     moment.turn_count,
                     &cfg.webhook.visibility,
                     &speaker_nick,

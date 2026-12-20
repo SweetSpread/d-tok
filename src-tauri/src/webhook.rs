@@ -5,7 +5,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use crate::config::{
-    AppConfig, load_config, sanitize_webhook_tone_prompt, sanitize_webhook_visibility,
+    AppConfig, load_config, resolve_effective_webhook_db_url, sanitize_webhook_tone_prompt,
+    sanitize_webhook_transport, sanitize_webhook_visibility,
 };
 use crate::storage::load_profile;
 
@@ -39,6 +40,8 @@ pub struct WebhookCandidateEvent {
     pub source_ref: String,
     pub category: String,
     pub reason: String,
+    #[serde(default)]
+    pub abstract_summary: String,
     pub visibility: String,
     #[serde(default)]
     pub speaker_name: String,
@@ -59,6 +62,8 @@ pub struct WebhookSendPayload {
     pub category: String,
     #[serde(default)]
     pub reason: String,
+    #[serde(default)]
+    pub abstract_summary: String,
     #[serde(default)]
     pub visibility: String,
     #[serde(default)]
@@ -221,8 +226,8 @@ pub fn build_webhook_detection_prompt_block(
            3) 작업물 인증·의외의 결과 (`observation`): 뚝딱 만든 결과물 인증이나 예상 밖 결과가 터진 순간\n\
            4) 건조한 유머·제3자 시선 티키타카 (`thought`): 농담 섞인 자조/허세나 AI의 엉뚱한 실수를 사용자가 팩폭하는 순간\n\
          - 절대 제외(반드시 `null`): 단순 인사·일상 잡담·알람 요청, API 키·토큰·비밀번호·이메일·실명·개인 창작물 원고·진지한 개인 고민.\n\
-         {}- `reason` 작성 시: \"AI가 ~함\" 같은 3인칭이나 감정 의인화(죄책감·기쁨 등) 없이, 사실관계만 35자 이내로 건조하게 적어라.\n\
-         - 포착 시 형식: {{\"category\": \"위 카테고리 중 하나\", \"reason\": \"35자 이내 사실 요약\", \"turn_count\": 포함할_최근_메시지_수(4~10)}}\n\n\
+         {}- `reason` 및 `abstract_summary` 작성 시: \"AI가 ~함\" 같은 3인칭이나 감정 의인화(죄책감·기쁨 등) 없이, 사실관계만 건조하게 적어라.\n\
+         - 포착 시 형식: {{\"category\": \"위 카테고리 중 하나\", \"reason\": \"35자 이내 배너용 한 줄 요약\", \"abstract_summary\": \"1~3문장의 건조한 사실관계 한국어 사건 요약\", \"turn_count\": 포함할_최근_메시지_수(4~10)}}\n\n\
          [이번 세션 신규 대화 (앱 실행 이후)]\n\
          {}",
         custom_tone_line, formatted_turns
@@ -233,6 +238,7 @@ pub fn build_candidate_event(
     window: &PendingSessionWindow,
     category: &str,
     reason: &str,
+    abstract_summary: Option<&str>,
     requested_count: Option<usize>,
     visibility: &str,
     speaker_name: &str,
@@ -244,6 +250,13 @@ pub fn build_candidate_event(
     if clean_reason.is_empty() || window.messages.is_empty() {
         return None;
     }
+    let clean_summary: String = abstract_summary
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(clean_reason.as_str())
+        .chars()
+        .take(500)
+        .collect();
 
     let count = requested_count
         .unwrap_or(window.messages.len())
@@ -258,6 +271,7 @@ pub fn build_candidate_event(
         source_ref: format!("dtok:{}:turns_{}_{}", window.session_id, abs_start, abs_end),
         category: sanitize_webhook_category(category),
         reason: clean_reason,
+        abstract_summary: clean_summary,
         visibility: sanitize_webhook_visibility(visibility),
         speaker_name: speaker_name.trim().to_string(),
         active_provider: active_provider.trim().to_string(),
@@ -328,16 +342,25 @@ pub fn build_mode_b_request_body(
 pub async fn send_webhook_mode_b(payload: WebhookSendPayload) -> Result<WebhookSendResult, String> {
     let cfg = load_config();
     if !cfg.webhook.enabled {
-        return Err("외부 연동 기능이 꺼져 있습니다. 설정창(⚙)에서 먼저 켜 주세요.".to_string());
-    }
-    let endpoint = cfg.webhook.endpoint_url.trim().to_string();
-    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
         return Err(
-            "유효한 외부 연동 Endpoint URL(http:// 또는 https://)을 설정해 주세요.".to_string(),
+            "전송 실패: 외부 연동 기능이 꺼져 있습니다. 설정창(⚙)에서 먼저 켜 주세요.".to_string(),
         );
     }
     if payload.messages.is_empty() {
-        return Err("전송할 대화 내용이 비어 있습니다.".to_string());
+        return Err("전송 실패: 전송할 대화 내용이 비어 있습니다.".to_string());
+    }
+
+    let transport = sanitize_webhook_transport(&cfg.webhook.transport);
+    if transport == "postgres" {
+        return send_webhook_postgres_direct(&cfg, payload).await;
+    }
+
+    let endpoint = cfg.webhook.endpoint_url.trim().to_string();
+    if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
+        return Err(
+            "전송 실패: 유효한 외부 연동 Endpoint URL(http:// 또는 https://)을 설정해 주세요."
+                .to_string(),
+        );
     }
 
     let body =
@@ -347,7 +370,7 @@ pub async fn send_webhook_mode_b(payload: WebhookSendPayload) -> Result<WebhookS
         .timeout(Duration::from_secs(90))
         .user_agent("d-tok/0.1")
         .build()
-        .map_err(|e| format!("HTTP 클라이언트 생성 오류: {}", e))?;
+        .map_err(|e| format!("전송 실패: HTTP 클라이언트 생성 오류 ({})", e))?;
 
     let resp = client
         .post(&endpoint)
@@ -358,13 +381,13 @@ pub async fn send_webhook_mode_b(payload: WebhookSendPayload) -> Result<WebhookS
         .map_err(|e| {
             if e.is_connect() {
                 format!(
-                    "외부 연동 서버({})에 연결할 수 없습니다. 서버가 실행 중인지 확인해 주세요.",
+                    "전송 실패: 외부 연동 서버({})에 연결할 수 없습니다. 서버가 실행 중인지 확인해 주세요.",
                     endpoint
                 )
             } else if e.is_timeout() {
-                "외부 연동 서버 응답 시간이 초과되었습니다(90초).".to_string()
+                "전송 실패: 외부 연동 서버 응답 시간이 초과되었습니다(90초).".to_string()
             } else {
-                format!("외부 연동 전송 오류: {}", e)
+                format!("전송 실패: {}", e)
             }
         })?;
 
@@ -374,11 +397,11 @@ pub async fn send_webhook_mode_b(payload: WebhookSendPayload) -> Result<WebhookS
     if !status.is_success() {
         if let Ok(err_json) = serde_json::from_str::<WebhookMomentRawResponse>(&resp_text) {
             if let Some(err_msg) = err_json.error {
-                return Err(err_msg);
+                return Err(format!("전송 실패: {}", err_msg));
             }
         }
         return Err(format!(
-            "외부 연동 오류 (HTTP {}): {}",
+            "전송 실패 (HTTP {}): {}",
             status.as_u16(),
             resp_text.chars().take(160).collect::<String>()
         ));
@@ -406,6 +429,85 @@ pub async fn send_webhook_mode_b(payload: WebhookSendPayload) -> Result<WebhookS
         inserted: 1,
         message: "외부 연동 서버로 전송되었습니다".to_string(),
     })
+}
+
+async fn send_webhook_postgres_direct(
+    cfg: &AppConfig,
+    payload: WebhookSendPayload,
+) -> Result<WebhookSendResult, String> {
+    let db_url = resolve_effective_webhook_db_url(cfg);
+    if db_url.trim().is_empty() {
+        return Err(
+            "전송 실패: PostgreSQL Direct 접속 문자열(.env)이 설정되어 있지 않습니다.".to_string(),
+        );
+    }
+
+    let vis = if payload.visibility.trim().is_empty() {
+        sanitize_webhook_visibility(&cfg.webhook.visibility)
+    } else {
+        sanitize_webhook_visibility(&payload.visibility)
+    };
+    let cat = sanitize_webhook_category(&payload.category);
+
+    let summary = {
+        let s = payload.abstract_summary.trim();
+        if !s.is_empty() {
+            s.to_string()
+        } else {
+            let r = payload.reason.trim();
+            if !r.is_empty() {
+                r.to_string()
+            } else {
+                payload
+                    .messages
+                    .iter()
+                    .take(4)
+                    .map(|m| format!("{}: {}", m.role, m.content))
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+                    .chars()
+                    .take(300)
+                    .collect()
+            }
+        }
+    };
+
+    if summary.trim().is_empty() {
+        return Err("전송 실패: DB에 저장할 요약 내용이 비어 있습니다.".to_string());
+    }
+
+    let mut body =
+        build_mode_b_request_body(&payload, &cfg.webhook.visibility, &cfg.webhook.tone_prompt);
+    let mut meta = body
+        .get("metadata")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(obj) = meta.as_object_mut() {
+        if let Some(msgs) = body.get_mut("messages").map(|v| v.take()) {
+            obj.insert("raw_messages".to_string(), msgs);
+        }
+    }
+
+    let source_ref: String = payload.source_ref.trim().chars().take(255).collect();
+    let inserted_id =
+        crate::db::insert_threads_inbox(db_url, None, vis, cat, summary, source_ref, meta)
+            .await
+            .map_err(|e| format!("전송 실패: {}", e))?;
+
+    match inserted_id {
+        Some(id) => Ok(WebhookSendResult {
+            ok: true,
+            duplicate: false,
+            inserted: 1,
+            message: format!("PostgreSQL DB에 글감 1건이 직접 저장되었습니다 (#{})", id),
+        }),
+        None => Ok(WebhookSendResult {
+            ok: true,
+            duplicate: true,
+            inserted: 0,
+            message: "이미 DB에 전송된 글감입니다 (중복 생략)".to_string(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -452,6 +554,7 @@ mod tests {
             &window,
             "rollback_loop",
             "지운 기능을 3분 만에 다시 복구 요청",
+            Some("사용자가 3분 전 삭제한 기능을 다시 복구해 달라고 요청했습니다."),
             Some(4),
             "private",
             "루아",
@@ -470,6 +573,7 @@ mod tests {
                 source_ref: cand.source_ref,
                 category: cand.category,
                 reason: cand.reason,
+                abstract_summary: cand.abstract_summary,
                 visibility: cand.visibility,
                 speaker_name: cand.speaker_name,
                 active_provider: cand.active_provider,

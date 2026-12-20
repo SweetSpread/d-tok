@@ -21,8 +21,9 @@ Tauri v2(Rust)와 순수 HTML/CSS/JS로 제작되었습니다.
 - **음악 연동**:
   - iTunes Search API 온디맨드 곡 검색
   - Apple Music 즐겨찾기·플레이리스트 **사용자 수동 동기화** (macOS 전용 · 읽기 전용 로컬 스냅샷, AI 직접 실행 없음)
+- **데이터 저장소 분기 (JSON / PostgreSQL)**: 기본값은 설치 없이 바로 쓰는 로컬 JSON이며, 설정창(`⚙`)에서 PostgreSQL 모드로 전환해 대화·메모·알람·LoRA·상태를 DB(`dtok_*` 5개 테이블)에 저장하고 기존 JSON 데이터를 가져올 수 있음
 - **표정 & 학습 데이터 · 백업 관리**: 우클릭 이모지 교정, `☆` 버튼으로 LoRA 학습용 대화 샘플 저장, 마지막 백업일(`YY.MM.DD`) 표시 및 설정창 백업 폴더 지정·열기 지원
-- **외부 연동 (Webhook · 옵션)**: 설정창에서 토글 활성화 및 Endpoint URL 입력 시, 앱 실행 이후 대화에서 주요 장면을 자동 포착해 원클릭 배너(`🔒비공개 / 🌐공개` 전환, 사용자 지정 톤 프롬프트 지원)로 외부 HTTP API에 논블로킹 전송
+- **외부 연동 (Webhook · 옵션)**: 설정창에서 토글 활성화 후 **HTTP API** 또는 **PostgreSQL Direct** 방식을 선택해, 앱 실행 이후 대화의 주요 장면을 원클릭 배너(`🔒비공개 / 🌐공개` 전환, 사용자 지정 톤 프롬프트 지원)로 논블로킹 전송
 
 ## 직접 실행 및 빌드
 
@@ -47,12 +48,16 @@ cargo tauri build
 
 ## 외부 연동 (Webhook · 주요 대화 자동 추출)
 
-기본값은 **OFF**이며, `⚙` 설정창의 **🔗 외부 연동 (Webhook)** 토글을 켜고 본인의 HTTP Endpoint URL을 입력하면 사용할 수 있습니다.
+기본값은 **OFF**이며, `⚙` 설정창의 **🔗 외부 연동 (Webhook)** 토글을 켜고 **HTTP API** 또는 **PostgreSQL Direct** 방식을 선택해 사용할 수 있습니다.
 
+- **전송 방식 선택**:
+  - **HTTP API**: 지정한 HTTP Endpoint URL로 대화 원문 및 메타데이터를 `POST` 전송합니다.
+  - **PostgreSQL Direct**: 외부 서버가 꺼져 있어도 지정한 PostgreSQL DB(또는 d-tok DB 연결 재사용)의 `threads_inbox` 테이블에 건조한 사실 요약(`abstract_summary`)과 메타데이터를 직접 `INSERT`합니다.
+  - 전송 대상(HTTP 서버 또는 PostgreSQL DB)이 꺼져 있거나 연결할 수 없는 경우 상태바와 채팅창 알림으로 **`❌ 전송 실패`**를 명확히 표시합니다.
 - **추출 시간 기준**: 앱을 실행한 시각 이후의 **이번 세션 대화만** 대상으로 분석합니다. (이전 세션의 과거 대화는 제외)
 - **자동 포착 & 1클릭 승인**: 대화 중 반전·번복, 삽질·해결, 작업물 인증, 유머 티키타카 같은 주요 장면이 포착되면 입력창 위에 `✨ 글감 포착` 배너가 표시됩니다. 배너에서 `🔒비공개 / 🌐공개`를 1클릭으로 전환한 뒤 **전송**을 누르면 대화가 멈추지 않고 백그라운드로 전송됩니다.
 - **사용자 톤 프롬프트**: 설정창의 `대화 추출 · 톤 프롬프트`에 원하는 기준이나 말투(예: *1인칭 데드팬 관찰자 톤, 사실 위주 단문*)를 적어두면, 포착 판단과 전송 페이로드(`metadata.tone_prompt`)에 모두 반영됩니다.
-- **전송 형식 (`POST <Endpoint URL>`, `Content-Type: application/json`)**:
+- **HTTP 전송 형식 (`POST <Endpoint URL>`, `Content-Type: application/json`)**:
   ```json
   {
     "source": "d-tok",
@@ -80,7 +85,8 @@ cargo tauri build
 
 ## 설정 및 데이터 경로
 
-- 앱 상단 `⚙` 설정창에서 화면 테마, 백업 폴더, 외부 연동(Webhook), 활성 엔진, API 키, 모델, 샘플링 파라미터를 바로 설정할 수 있습니다.
+- 앱 상단 `⚙` 설정창에서 화면 테마, 데이터 저장소(JSON / PostgreSQL), 백업 폴더, 외부 연동(HTTP / PostgreSQL Direct), 활성 엔진, API 키, 모델, 샘플링 파라미터를 바로 설정할 수 있습니다.
+- API 키 및 PostgreSQL 접속 문자열(`DTOK_DATABASE_URL`, `WEBHOOK_DATABASE_URL`)은 로컬 `.env` 파일에만 저장됩니다.
 - 사용자 설정, `.env`, 대화 로그, 메모, 음악 스냅샷은 아래 로컬 경로에 저장됩니다:
   - **macOS**: `~/Library/Application Support/kr.me.deskon.dtok/`
   - **Windows**: `%APPDATA%\kr.me.deskon.dtok\`

@@ -6,10 +6,16 @@
 ## [Unreleased]
 
 ### Added
-- **외부 연동 (Webhook) 및 글감 포착 배너**:
-  - 설정창(`⚙`)에 `🔗 외부 연동 (Webhook)` 토글(기본 OFF), 사용자 지정 Endpoint URL, 기본 공개 범위(`private`/`public`), **사용자 커스텀 `대화 추출 · 톤 프롬프트`** 설정 추가
-  - 앱 실행 이후 이번 세션 대화만 대상으로 4대 시그널(템포 반전·번복, 하찮은 삽질·해결, 작업물 인증, 건조한 유머 티키타카) 및 사용자 톤 가이드를 백그라운드에서 포착해 원클릭 전송 배너 표시
-  - 배너 내 `🔒비공개 / 🌐공개` 1클릭 전환 및 Rust 백엔드 논블로킹 HTTP POST 전송(화자 닉네임·1인칭 시점·활성 모델·`tone_prompt` 메타데이터 포함, 중복 방지 `source_ref` 적용)
+- **데이터 저장소 분기 (로컬 JSON / PostgreSQL)**:
+  - 설정창(`⚙`)에 `🗄️ 데이터 저장소` 섹션 추가: 기본 `로컬 JSON` 모드 유지, `PostgreSQL DB` 선택 시 `DTOK_DATABASE_URL`을 `.env`에 `dbstring`으로 저장(비밀번호 마스킹 처리)
+  - PostgreSQL 모드 연결 시 기존 JSON 구조 기반 5개 테이블(`dtok_chat_logs`, `dtok_memos`, `dtok_alarms`, `dtok_lora_samples`, `dtok_kv_store`) 자동 초기화 (`sqlx` + `tls-rustls`)
+  - `[연결 테스트]` 및 `[JSON → DB 가져오기]` 일괄 마이그레이션 기능 추가
+- **외부 연동 (Webhook) — HTTP API / PostgreSQL Direct 분기 및 글감 포착 배너**:
+  - 설정창(`⚙`)에 `🔗 외부 연동 (Webhook)` 토글(기본 OFF), 전송 방식(`HTTP API` / `PostgreSQL Direct`), `d-tok DB 연결 재사용` 옵션, 별도 `WEBHOOK_DATABASE_URL`(`.env` 저장) 및 `[연결 테스트]` 추가
+  - 사용자 커스텀 `대화 추출 · 톤 프롬프트`와 기본 공개 범위(`private`/`public`) 설정 지원
+  - 앱 실행 이후 이번 세션 대화만 대상으로 4대 시그널(템포 반전·번복, 하찮은 삽질·해결, 작업물 인증, 건조한 유머 티키타카)을 백그라운드에서 포착해 원클릭 전송 배너 표시
+  - 배너 내 `🔒비공개 / 🌐공개` 1클릭 전환 및 논블로킹 전송(HTTP Mode B / PostgreSQL `threads_inbox` Direct INSERT, 중복 방지 `source_ref` 적용)
+  - 전송 대상(HTTP 서버 / PostgreSQL DB)이 꺼져 있거나 연결 불가할 때 상태바와 채팅창 알림으로 **`❌ 전송 실패`** 명확히 표시
 
 ## [0.1.0] - 2026-12-19
 

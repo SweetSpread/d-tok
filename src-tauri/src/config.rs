@@ -535,15 +535,57 @@ pub fn sanitize_min_p(val: f64) -> f64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageConfig {
+    #[serde(default = "default_storage_mode")]
+    pub mode: String, // "json" | "postgres"
+}
+
+fn default_storage_mode() -> String {
+    "json".to_string()
+}
+
+pub fn sanitize_storage_mode(val: &str) -> String {
+    if val.trim().eq_ignore_ascii_case("postgres") {
+        "postgres".to_string()
+    } else {
+        "json".to_string()
+    }
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            mode: default_storage_mode(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebhookConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default = "default_webhook_transport")]
+    pub transport: String, // "http" | "postgres"
+    #[serde(default)]
+    pub use_app_db: bool,
     #[serde(default)]
     pub endpoint_url: String,
     #[serde(default = "default_webhook_visibility")]
     pub visibility: String,
     #[serde(default)]
     pub tone_prompt: String,
+}
+
+fn default_webhook_transport() -> String {
+    "http".to_string()
+}
+
+pub fn sanitize_webhook_transport(val: &str) -> String {
+    if val.trim().eq_ignore_ascii_case("postgres") {
+        "postgres".to_string()
+    } else {
+        "http".to_string()
+    }
 }
 
 fn default_webhook_visibility() -> String {
@@ -566,6 +608,8 @@ impl Default for WebhookConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            transport: default_webhook_transport(),
+            use_app_db: false,
             endpoint_url: String::new(),
             visibility: default_webhook_visibility(),
             tone_prompt: String::new(),
@@ -582,6 +626,8 @@ pub struct AppConfig {
     pub custom_themes: Vec<CustomTheme>,
     #[serde(default)]
     pub backup_dir: String,
+    #[serde(default)]
+    pub storage: StorageConfig,
     #[serde(default)]
     pub webhook: WebhookConfig,
     #[serde(default = "default_temperature")]
@@ -607,6 +653,7 @@ impl Default for AppConfig {
             theme: default_theme(),
             custom_themes: Vec::new(),
             backup_dir: String::new(),
+            storage: StorageConfig::default(),
             webhook: WebhookConfig::default(),
             temperature: default_temperature(),
             top_p: default_top_p(),
@@ -805,6 +852,110 @@ pub fn update_anthropic_api_key(new_key: &str) {
         std::env::set_var("ANTHROPIC_API_KEY", clean);
     }
     update_env_file_key("ANTHROPIC_API_KEY", clean);
+}
+
+fn read_env_var_with_fallback(var_name: &str) -> String {
+    if let Ok(val) = std::env::var(var_name) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    load_env_candidates();
+    std::env::var(var_name)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+fn remove_env_file_key(var_name: &str) {
+    let env_path = get_env_path();
+    if !env_path.exists() {
+        return;
+    }
+    let prefix = format!("{}=", var_name);
+    let existing = fs::read_to_string(&env_path).unwrap_or_default();
+    let lines: Vec<String> = existing
+        .lines()
+        .filter(|line| !line.starts_with(&prefix))
+        .map(|line| line.to_string())
+        .collect();
+    let mut output = lines.join("\n");
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    let _ = fs::write(&env_path, output);
+}
+
+pub fn get_dtok_database_url() -> String {
+    read_env_var_with_fallback("DTOK_DATABASE_URL")
+}
+
+pub fn update_dtok_database_url(new_url: &str) {
+    let clean = new_url.trim();
+    if clean.is_empty() {
+        unsafe {
+            std::env::remove_var("DTOK_DATABASE_URL");
+        }
+        remove_env_file_key("DTOK_DATABASE_URL");
+    } else {
+        unsafe {
+            std::env::set_var("DTOK_DATABASE_URL", clean);
+        }
+        update_env_file_key("DTOK_DATABASE_URL", clean);
+    }
+}
+
+pub fn get_webhook_database_url() -> String {
+    read_env_var_with_fallback("WEBHOOK_DATABASE_URL")
+}
+
+pub fn update_webhook_database_url(new_url: &str) {
+    let clean = new_url.trim();
+    if clean.is_empty() {
+        unsafe {
+            std::env::remove_var("WEBHOOK_DATABASE_URL");
+        }
+        remove_env_file_key("WEBHOOK_DATABASE_URL");
+    } else {
+        unsafe {
+            std::env::set_var("WEBHOOK_DATABASE_URL", clean);
+        }
+        update_env_file_key("WEBHOOK_DATABASE_URL", clean);
+    }
+}
+
+pub fn resolve_effective_webhook_db_url(cfg: &AppConfig) -> String {
+    if cfg.webhook.use_app_db {
+        get_dtok_database_url()
+    } else {
+        get_webhook_database_url()
+    }
+}
+
+pub fn is_postgres_storage_active() -> bool {
+    let cfg = load_config();
+    cfg.storage.mode == "postgres" && !get_dtok_database_url().is_empty()
+}
+
+/// Mask password in `postgresql://user:pass@host/db` before returning errors or logs.
+pub fn mask_database_url(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some(scheme_end) = trimmed.find("://") {
+        let rest = &trimmed[scheme_end + 3..];
+        if let Some(at_idx) = rest.find('@') {
+            let userinfo = &rest[..at_idx];
+            if let Some(colon_idx) = userinfo.find(':') {
+                return format!(
+                    "{}://{}:***@{}",
+                    &trimmed[..scheme_end],
+                    &userinfo[..colon_idx],
+                    &rest[at_idx + 1..]
+                );
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 pub fn load_config() -> AppConfig {
@@ -1006,10 +1157,24 @@ mod tests {
         let legacy_json = r#"{"active_provider":"cloud"}"#;
         let cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(cfg.theme, "warm-paper");
+        assert_eq!(cfg.storage.mode, "json");
         assert!(!cfg.webhook.enabled);
+        assert_eq!(cfg.webhook.transport, "http");
         assert_eq!(cfg.webhook.visibility, "private");
         assert_eq!(cfg.temperature, default_temperature());
         assert_eq!(cfg.top_p, default_top_p());
         assert_eq!(cfg.min_p, default_min_p());
+    }
+
+    #[test]
+    fn test_mask_database_url() {
+        assert_eq!(
+            mask_database_url("postgresql://admin:s3cr3t@127.0.0.1:5432/dtok"),
+            "postgresql://admin:***@127.0.0.1:5432/dtok"
+        );
+        assert_eq!(
+            mask_database_url("postgres://127.0.0.1:5432/dtok"),
+            "postgres://127.0.0.1:5432/dtok"
+        );
     }
 }

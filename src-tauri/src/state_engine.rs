@@ -48,7 +48,24 @@ pub fn get_state_path() -> PathBuf {
     get_data_dir().join("dtok_state.json")
 }
 
+pub fn load_internal_state_json() -> InternalState {
+    let path = get_state_path();
+    if path.exists() {
+        if let Ok(content) = fs::read_to_string(&path) {
+            if let Ok(state) = serde_json::from_str::<InternalState>(&content) {
+                return state;
+            }
+        }
+    }
+    InternalState::default()
+}
+
 pub fn load_internal_state() -> InternalState {
+    if crate::config::is_postgres_storage_active() {
+        if let Ok(Some(state)) = crate::db::pg_kv_get::<InternalState>("state") {
+            return state;
+        }
+    }
     let path = get_state_path();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
@@ -68,6 +85,10 @@ pub fn save_internal_state(state: &InternalState) {
     st.curiosity = st.curiosity.clamp(0, 100);
     st.question_cooldown = st.question_cooldown.clamp(0, 5);
     st.last_updated = Local::now().format("%Y-%m-%d %H:%M").to_string();
+
+    if crate::config::is_postgres_storage_active() && crate::db::pg_kv_set("state", &st).is_ok() {
+        return;
+    }
 
     let path = get_state_path();
     if let Ok(content) = serde_json::to_string_pretty(&st) {

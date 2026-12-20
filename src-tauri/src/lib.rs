@@ -1,4 +1,5 @@
 pub mod config;
+pub mod db;
 pub mod llm;
 pub mod music;
 pub mod state_engine;
@@ -12,23 +13,32 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::config::{
-    AppConfig, CustomTheme, EmojiItem, MAX_RENDER_BUBBLES, WebhookConfig,
-    build_theme_template_json, get_all_emojis, get_anthropic_api_key, get_emoji_data_url,
-    get_gemini_api_key, get_openai_api_key, load_config, parse_theme_pack_json,
-    sanitize_custom_theme, sanitize_min_p, sanitize_temperature, sanitize_theme_with_custom,
-    sanitize_top_p, sanitize_webhook_tone_prompt, sanitize_webhook_visibility, save_config,
-    update_anthropic_api_key, update_gemini_api_key, update_openai_api_key,
+    AppConfig, CustomTheme, EmojiItem, MAX_RENDER_BUBBLES, StorageConfig, WebhookConfig,
+    build_theme_template_json, get_all_emojis, get_anthropic_api_key, get_dtok_database_url,
+    get_emoji_data_url, get_gemini_api_key, get_openai_api_key, get_webhook_database_url,
+    load_config, parse_theme_pack_json, sanitize_custom_theme, sanitize_min_p,
+    sanitize_storage_mode, sanitize_temperature, sanitize_theme_with_custom, sanitize_top_p,
+    sanitize_webhook_tone_prompt, sanitize_webhook_transport, sanitize_webhook_visibility,
+    save_config, update_anthropic_api_key, update_dtok_database_url, update_gemini_api_key,
+    update_openai_api_key, update_webhook_database_url,
+};
+use crate::db::{
+    MigrationSummary, migrate_json_to_postgres, reset_app_pool, test_app_db_connection,
+    test_webhook_db_connection,
 };
 use crate::llm::{LlmResult, execute_chat_turn};
 use crate::music::{
     MusicLibraryStatus, clear_apple_music_library, get_music_library_status as fetch_music_status,
     sync_apple_music_library,
 };
+use crate::state_engine::load_internal_state_json;
 use crate::storage::{
     BackupInfo, ChatMessage, UserProfile, append_chat_log, create_chat_backup, expand_tilde_path,
     get_backup_dir, get_backup_info as fetch_backup_info, get_user_home_dir, init_start_time,
-    is_lora_starred, load_chat_log, load_profile, save_shutdown_time, toggle_lora_sample,
-    update_chat_log_emotion, update_lora_sample_emotion,
+    is_lora_starred, load_alarms_json, load_chat_log, load_chat_log_json_raw,
+    load_conversation_context_json, load_lora_samples_json, load_memo_items_json,
+    load_music_library_json, load_profile, load_profile_json, load_session_info_json,
+    save_shutdown_time, toggle_lora_sample, update_chat_log_emotion, update_lora_sample_emotion,
 };
 use crate::timers::{start_background_timers, touch_activity};
 use crate::webhook::{WebhookSendPayload, WebhookSendResult, send_webhook_mode_b};
@@ -473,9 +483,19 @@ pub struct SettingsPayload {
     #[serde(default)]
     pub backup_dir: String,
     #[serde(default)]
+    pub storage_mode: String,
+    #[serde(default)]
+    pub dtok_database_url: String,
+    #[serde(default)]
     pub webhook_enabled: bool,
     #[serde(default)]
+    pub webhook_transport: String,
+    #[serde(default)]
+    pub webhook_use_app_db: bool,
+    #[serde(default)]
     pub webhook_endpoint_url: String,
+    #[serde(default)]
+    pub webhook_database_url: String,
     #[serde(default)]
     pub webhook_visibility: String,
     #[serde(default)]
@@ -525,8 +545,13 @@ fn get_settings() -> SettingsPayload {
         theme: resolved_theme,
         custom_themes: cfg.custom_themes,
         backup_dir: cfg.backup_dir,
+        storage_mode: sanitize_storage_mode(&cfg.storage.mode),
+        dtok_database_url: get_dtok_database_url(),
         webhook_enabled: cfg.webhook.enabled,
+        webhook_transport: sanitize_webhook_transport(&cfg.webhook.transport),
+        webhook_use_app_db: cfg.webhook.use_app_db,
         webhook_endpoint_url: cfg.webhook.endpoint_url,
+        webhook_database_url: get_webhook_database_url(),
         webhook_visibility: sanitize_webhook_visibility(&cfg.webhook.visibility),
         webhook_tone_prompt: sanitize_webhook_tone_prompt(&cfg.webhook.tone_prompt),
         temperature: sanitize_temperature(cfg.temperature),
@@ -667,11 +692,93 @@ fn delete_custom_theme(id: String) -> CustomThemeMutationResult {
 }
 
 #[tauri::command]
+fn set_storage_config(mode: String, database_url: String) -> Result<StorageConfig, String> {
+    let clean_mode = sanitize_storage_mode(&mode);
+    let clean_url = database_url.trim();
+    if clean_mode == "postgres" {
+        if clean_url.is_empty() {
+            return Err("PostgreSQL 모드에서는 Connection String을 입력해 주세요.".to_string());
+        }
+        if !(clean_url.starts_with("postgres://") || clean_url.starts_with("postgresql://")) {
+            return Err(
+                "Connection String은 postgres:// 또는 postgresql:// 로 시작해야 합니다."
+                    .to_string(),
+            );
+        }
+    }
+
+    update_dtok_database_url(clean_url);
+    reset_app_pool();
+
+    let mut cfg = load_config();
+    cfg.storage.mode = clean_mode;
+    save_config(&cfg);
+    Ok(cfg.storage)
+}
+
+#[tauri::command]
+async fn test_app_db(database_url: String) -> Result<String, String> {
+    let target = if database_url.trim().is_empty() {
+        get_dtok_database_url()
+    } else {
+        database_url
+    };
+    test_app_db_connection(target).await
+}
+
+#[tauri::command]
+async fn migrate_json_to_db(database_url: String) -> Result<MigrationSummary, String> {
+    let target = if database_url.trim().is_empty() {
+        get_dtok_database_url()
+    } else {
+        database_url
+    };
+    let chat_logs = load_chat_log_json_raw();
+    let memos = load_memo_items_json();
+    let alarms = load_alarms_json();
+    let lora_samples = load_lora_samples_json();
+    let profile = load_profile_json();
+    let state = load_internal_state_json();
+    let context = load_conversation_context_json();
+    let session = load_session_info_json();
+    let music_library = load_music_library_json();
+
+    migrate_json_to_postgres(
+        target,
+        chat_logs,
+        memos,
+        alarms,
+        lora_samples,
+        profile,
+        state,
+        context,
+        session,
+        music_library,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn test_webhook_db(use_app_db: bool, database_url: String) -> Result<String, String> {
+    let target = if use_app_db {
+        get_dtok_database_url()
+    } else if database_url.trim().is_empty() {
+        get_webhook_database_url()
+    } else {
+        database_url
+    };
+    test_webhook_db_connection(target).await
+}
+
+#[tauri::command]
 fn set_webhook_config(
     enabled: bool,
     endpoint_url: String,
     visibility: String,
     tone_prompt: Option<String>,
+    transport: Option<String>,
+    use_app_db: Option<bool>,
+    database_url: Option<String>,
 ) -> WebhookConfig {
     let mut cfg = load_config();
     cfg.webhook.enabled = enabled;
@@ -679,6 +786,15 @@ fn set_webhook_config(
     cfg.webhook.visibility = sanitize_webhook_visibility(&visibility);
     if let Some(tp) = tone_prompt {
         cfg.webhook.tone_prompt = sanitize_webhook_tone_prompt(&tp);
+    }
+    if let Some(tr) = transport {
+        cfg.webhook.transport = sanitize_webhook_transport(&tr);
+    }
+    if let Some(reuse) = use_app_db {
+        cfg.webhook.use_app_db = reuse;
+    }
+    if let Some(db_url) = database_url {
+        update_webhook_database_url(&db_url);
     }
     save_config(&cfg);
     cfg.webhook
@@ -739,8 +855,20 @@ fn save_settings(settings: SettingsPayload) -> AppConfig {
             cfg.backup_dir = expanded.to_string_lossy().to_string();
         }
     }
+    cfg.storage.mode = sanitize_storage_mode(&settings.storage_mode);
+    if !settings.dtok_database_url.trim().is_empty() || cfg.storage.mode == "json" {
+        if !settings.dtok_database_url.trim().is_empty() {
+            update_dtok_database_url(&settings.dtok_database_url);
+            reset_app_pool();
+        }
+    }
     cfg.webhook.enabled = settings.webhook_enabled;
+    cfg.webhook.transport = sanitize_webhook_transport(&settings.webhook_transport);
+    cfg.webhook.use_app_db = settings.webhook_use_app_db;
     cfg.webhook.endpoint_url = settings.webhook_endpoint_url.trim().to_string();
+    if !settings.webhook_database_url.trim().is_empty() {
+        update_webhook_database_url(&settings.webhook_database_url);
+    }
     cfg.webhook.visibility = sanitize_webhook_visibility(&settings.webhook_visibility);
     cfg.webhook.tone_prompt = sanitize_webhook_tone_prompt(&settings.webhook_tone_prompt);
     cfg.temperature = sanitize_temperature(settings.temperature);
@@ -860,6 +988,10 @@ pub fn run() {
             export_theme_template,
             import_theme_file,
             delete_custom_theme,
+            set_storage_config,
+            test_app_db,
+            migrate_json_to_db,
+            test_webhook_db,
             set_webhook_config,
             send_webhook_inbox,
             set_temperature,

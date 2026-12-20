@@ -290,7 +290,40 @@
           <div class="temperature-hint">설정한 폴더에 대화 기록 스냅샷(dtok_chat_log_*.json)이 저장되며, 언제든 폴더를 열어 직접 관리할 수 있습니다.</div>
         </div>
 
-        <!-- 외부 연동 (Webhook / 로컬 인박스) -->
+        <!-- 데이터 저장소 분기 (JSON / PostgreSQL) -->
+        <div class="setting-group storage-db-group">
+          <div class="sampling-title-row">
+            <label class="setting-label">🗄️ 데이터 저장소</label>
+          </div>
+          <div class="setting-radio-grid">
+            <label class="radio-item">
+              <input type="radio" name="setting_storage_mode" value="json" id="radio-storage-json" checked />
+              <span>로컬 JSON (기본)</span>
+            </label>
+            <label class="radio-item">
+              <input type="radio" name="setting_storage_mode" value="postgres" id="radio-storage-postgres" />
+              <span>PostgreSQL DB</span>
+            </label>
+          </div>
+          <div id="storage-postgres-fields" class="webhook-fields hidden">
+            <div class="form-row">
+              <label>PostgreSQL Connection String (.env 저장)</label>
+              <div class="key-input-row">
+                <input type="password" id="cfg-dtok-db-url" placeholder="postgresql://user:pass@127.0.0.1:5432/dtok" />
+                <button type="button" id="toggle-dtok-db-url-visibility" class="btn-eye" title="접속 문자열 표시/숨김">👁</button>
+              </div>
+            </div>
+            <div class="db-action-row">
+              <button type="button" id="btn-apply-storage-db" class="btn btn-primary btn-sm">적용</button>
+              <button type="button" id="btn-test-app-db" class="btn btn-secondary btn-sm">연결 테스트</button>
+              <button type="button" id="btn-migrate-json-db" class="btn btn-secondary btn-sm" title="기존 로컬 JSON 대화·메모·알람을 PostgreSQL로 복사">JSON → DB 가져오기</button>
+            </div>
+          </div>
+          <div id="storage-db-status" class="music-sync-status hidden"></div>
+          <div class="temperature-hint">기본값은 로컬 JSON이며, PostgreSQL 선택 시 접속 문자열(dbstring)은 로컬 .env에 안전하게 저장됩니다.</div>
+        </div>
+
+        <!-- 외부 연동 (Webhook / HTTP API 또는 PostgreSQL Direct) -->
         <div class="setting-group webhook-group">
           <div class="sampling-title-row">
             <label class="setting-label" for="cfg-webhook-enabled">🔗 외부 연동 (Webhook)</label>
@@ -301,12 +334,47 @@
           </div>
           <div id="webhook-fields" class="webhook-fields hidden">
             <div class="form-row">
-              <label>Endpoint URL</label>
-              <div class="backup-path-row">
-                <input type="text" id="cfg-webhook-url" class="backup-path-input" placeholder="http://127.0.0.1:8787/api/inbox" />
-                <button type="button" id="btn-apply-webhook" class="btn btn-secondary btn-sm">적용</button>
+              <label>전송 방식</label>
+              <div class="setting-radio-grid">
+                <label class="radio-item">
+                  <input type="radio" name="setting_webhook_transport" value="http" id="radio-webhook-http" checked />
+                  <span>HTTP API</span>
+                </label>
+                <label class="radio-item">
+                  <input type="radio" name="setting_webhook_transport" value="postgres" id="radio-webhook-postgres" />
+                  <span>PostgreSQL Direct</span>
+                </label>
               </div>
             </div>
+
+            <div id="webhook-http-fields">
+              <div class="form-row">
+                <label>Endpoint URL</label>
+                <div class="backup-path-row">
+                  <input type="text" id="cfg-webhook-url" class="backup-path-input" placeholder="http://127.0.0.1:8787/api/inbox" />
+                  <button type="button" id="btn-apply-webhook" class="btn btn-secondary btn-sm">적용</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="webhook-postgres-fields" class="webhook-fields hidden">
+              <label class="radio-item">
+                <input type="checkbox" id="cfg-webhook-use-app-db" />
+                <span>d-tok PostgreSQL DB 연결 재사용</span>
+              </label>
+              <div id="webhook-db-url-row" class="form-row">
+                <label>외부 연동 PostgreSQL Connection String (.env 저장)</label>
+                <div class="key-input-row">
+                  <input type="password" id="cfg-webhook-db-url" placeholder="postgresql://user:pass@127.0.0.1:5432/inbox_db" />
+                  <button type="button" id="toggle-webhook-db-url-visibility" class="btn-eye" title="접속 문자열 표시/숨김">👁</button>
+                </div>
+              </div>
+              <div class="db-action-row">
+                <button type="button" id="btn-apply-webhook-db" class="btn btn-primary btn-sm">적용</button>
+                <button type="button" id="btn-test-webhook-db" class="btn btn-secondary btn-sm">연결 테스트</button>
+              </div>
+            </div>
+
             <div class="form-row">
               <label>기본 공개 범위 (Visibility)</label>
               <select id="cfg-webhook-visibility" class="form-select">
@@ -320,7 +388,7 @@
             </div>
           </div>
           <div id="webhook-config-status" class="music-sync-status hidden"></div>
-          <div class="temperature-hint">켜두면 앱 실행 이후 대화에서 흥미로운 순간(반전·삽질·작업 인증·유머)이 포착될 때 원클릭 전송 배너가 표시됩니다.</div>
+          <div class="temperature-hint">켜두면 앱 실행 이후 대화에서 주요 장면이 포착될 때 원클릭 전송 배너가 표시됩니다. (HTTP API 또는 PostgreSQL Direct 저장 지원)</div>
         </div>
 
         <!-- Cloud Gemini 섹션 -->

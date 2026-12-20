@@ -113,8 +113,27 @@
   const btnApplyBackupDir = document.getElementById("btn-apply-backup-dir");
   const btnResetBackupDir = document.getElementById("btn-reset-backup-dir");
   const backupInfoStatus = document.getElementById("backup-info-status");
+  const radioStorageJson = document.getElementById("radio-storage-json");
+  const radioStoragePostgres = document.getElementById("radio-storage-postgres");
+  const storagePostgresFields = document.getElementById("storage-postgres-fields");
+  const cfgDtokDbUrl = document.getElementById("cfg-dtok-db-url");
+  const toggleDtokDbUrlVisibility = document.getElementById("toggle-dtok-db-url-visibility");
+  const btnApplyStorageDb = document.getElementById("btn-apply-storage-db");
+  const btnTestAppDb = document.getElementById("btn-test-app-db");
+  const btnMigrateJsonDb = document.getElementById("btn-migrate-json-db");
+  const storageDbStatus = document.getElementById("storage-db-status");
   const cfgWebhookEnabled = document.getElementById("cfg-webhook-enabled");
   const webhookFields = document.getElementById("webhook-fields");
+  const radioWebhookHttp = document.getElementById("radio-webhook-http");
+  const radioWebhookPostgres = document.getElementById("radio-webhook-postgres");
+  const webhookHttpFields = document.getElementById("webhook-http-fields");
+  const webhookPostgresFields = document.getElementById("webhook-postgres-fields");
+  const cfgWebhookUseAppDb = document.getElementById("cfg-webhook-use-app-db");
+  const webhookDbUrlRow = document.getElementById("webhook-db-url-row");
+  const cfgWebhookDbUrl = document.getElementById("cfg-webhook-db-url");
+  const toggleWebhookDbUrlVisibility = document.getElementById("toggle-webhook-db-url-visibility");
+  const btnApplyWebhookDb = document.getElementById("btn-apply-webhook-db");
+  const btnTestWebhookDb = document.getElementById("btn-test-webhook-db");
   const cfgWebhookUrl = document.getElementById("cfg-webhook-url");
   const btnApplyWebhook = document.getElementById("btn-apply-webhook");
   const cfgWebhookVisibility = document.getElementById("cfg-webhook-visibility");
@@ -1041,12 +1060,40 @@
     }, delayMs);
   }
 
+  function setStorageDbStatus(message, isError = false) {
+    if (!storageDbStatus) return;
+    storageDbStatus.classList.remove("hidden", "ok", "error");
+    if (!message) {
+      storageDbStatus.classList.add("hidden");
+      storageDbStatus.textContent = "";
+      return;
+    }
+    storageDbStatus.classList.add(isError ? "error" : "ok");
+    storageDbStatus.textContent = message;
+  }
+
+  function updateStorageFieldsVisibility() {
+    if (!storagePostgresFields) return;
+    const isPg = Boolean(radioStoragePostgres && radioStoragePostgres.checked);
+    storagePostgresFields.classList.toggle("hidden", !isPg);
+  }
+
+  function getSelectedWebhookTransport() {
+    return radioWebhookPostgres && radioWebhookPostgres.checked ? "postgres" : "http";
+  }
+
   function updateWebhookFieldsVisibility() {
     if (!webhookFields || !cfgWebhookEnabled) return;
     if (cfgWebhookEnabled.checked) {
       webhookFields.classList.remove("hidden");
     } else {
       webhookFields.classList.add("hidden");
+    }
+    const isPg = getSelectedWebhookTransport() === "postgres";
+    if (webhookHttpFields) webhookHttpFields.classList.toggle("hidden", isPg);
+    if (webhookPostgresFields) webhookPostgresFields.classList.toggle("hidden", !isPg);
+    if (webhookDbUrlRow && cfgWebhookUseAppDb) {
+      webhookDbUrlRow.classList.toggle("hidden", cfgWebhookUseAppDb.checked);
     }
   }
 
@@ -1064,7 +1111,10 @@
 
   async function saveWebhookConfigImmediately(statusMsg = null) {
     const enabled = Boolean(cfgWebhookEnabled && cfgWebhookEnabled.checked);
+    const transport = getSelectedWebhookTransport();
+    const useAppDb = Boolean(cfgWebhookUseAppDb && cfgWebhookUseAppDb.checked);
     const endpointUrl = cfgWebhookUrl ? cfgWebhookUrl.value.trim() : "";
+    const databaseUrl = cfgWebhookDbUrl ? cfgWebhookDbUrl.value.trim() : "";
     const visibility = cfgWebhookVisibility ? cfgWebhookVisibility.value : "private";
     const tonePrompt = cfgWebhookTonePrompt ? cfgWebhookTonePrompt.value.trim() : "";
     try {
@@ -1073,6 +1123,9 @@
         endpointUrl,
         visibility,
         tonePrompt,
+        transport,
+        useAppDb,
+        databaseUrl,
       });
       if (config) config.webhook = updated;
       if (!enabled) {
@@ -1303,9 +1356,30 @@
         renderBackupInfo(null, "백업 정보를 불러오지 못했습니다.", true);
       }
 
+      // Storage mode (JSON / PostgreSQL)
+      const isPgStorage = data.storage_mode === "postgres";
+      if (radioStoragePostgres) radioStoragePostgres.checked = isPgStorage;
+      if (radioStorageJson) radioStorageJson.checked = !isPgStorage;
+      if (cfgDtokDbUrl) {
+        cfgDtokDbUrl.value = data.dtok_database_url || "";
+        cfgDtokDbUrl.type = "password";
+      }
+      if (toggleDtokDbUrlVisibility) toggleDtokDbUrlVisibility.textContent = "👁";
+      updateStorageFieldsVisibility();
+      setStorageDbStatus("");
+
       // External webhook settings
       if (cfgWebhookEnabled) cfgWebhookEnabled.checked = Boolean(data.webhook_enabled);
+      const isPgWebhook = data.webhook_transport === "postgres";
+      if (radioWebhookPostgres) radioWebhookPostgres.checked = isPgWebhook;
+      if (radioWebhookHttp) radioWebhookHttp.checked = !isPgWebhook;
+      if (cfgWebhookUseAppDb) cfgWebhookUseAppDb.checked = Boolean(data.webhook_use_app_db);
       if (cfgWebhookUrl) cfgWebhookUrl.value = data.webhook_endpoint_url || "";
+      if (cfgWebhookDbUrl) {
+        cfgWebhookDbUrl.value = data.webhook_database_url || "";
+        cfgWebhookDbUrl.type = "password";
+      }
+      if (toggleWebhookDbUrlVisibility) toggleWebhookDbUrlVisibility.textContent = "👁";
       if (cfgWebhookVisibility) cfgWebhookVisibility.value = data.webhook_visibility || "private";
       if (cfgWebhookTonePrompt) cfgWebhookTonePrompt.value = data.webhook_tone_prompt || "";
       updateWebhookFieldsVisibility();
@@ -1384,8 +1458,13 @@
       theme: currentTheme || "warm-paper",
       custom_themes: currentCustomThemes,
       backup_dir: cfgBackupDir ? cfgBackupDir.value.trim() : (config?.backup_dir || ""),
+      storage_mode: radioStoragePostgres && radioStoragePostgres.checked ? "postgres" : "json",
+      dtok_database_url: cfgDtokDbUrl ? cfgDtokDbUrl.value.trim() : "",
       webhook_enabled: Boolean(cfgWebhookEnabled && cfgWebhookEnabled.checked),
+      webhook_transport: getSelectedWebhookTransport(),
+      webhook_use_app_db: Boolean(cfgWebhookUseAppDb && cfgWebhookUseAppDb.checked),
       webhook_endpoint_url: cfgWebhookUrl ? cfgWebhookUrl.value.trim() : "",
+      webhook_database_url: cfgWebhookDbUrl ? cfgWebhookDbUrl.value.trim() : "",
       webhook_visibility: cfgWebhookVisibility ? cfgWebhookVisibility.value : "private",
       webhook_tone_prompt: cfgWebhookTonePrompt ? cfgWebhookTonePrompt.value.trim() : "",
       temperature: cfgTemperatureNum ? clampTemperature(cfgTemperatureNum.value) : 0.7,
@@ -1970,14 +2049,116 @@
       });
     }
 
+    if (radioStorageJson) {
+      radioStorageJson.addEventListener("change", async () => {
+        updateStorageFieldsVisibility();
+        if (radioStorageJson.checked) {
+          try {
+            const updated = await invoke("set_storage_config", {
+              mode: "json",
+              databaseUrl: cfgDtokDbUrl ? cfgDtokDbUrl.value.trim() : "",
+            });
+            if (config) config.storage = updated;
+            setStorageDbStatus("✓ 로컬 JSON 저장 모드로 전환되었습니다.");
+          } catch (err) {
+            setStorageDbStatus(String(err), true);
+          }
+        }
+      });
+    }
+
+    if (radioStoragePostgres) {
+      radioStoragePostgres.addEventListener("change", () => {
+        updateStorageFieldsVisibility();
+        setStorageDbStatus("PostgreSQL Connection String을 입력한 뒤 [연결 테스트] 또는 [적용]을 눌러주세요.");
+      });
+    }
+
+    if (btnApplyStorageDb) {
+      btnApplyStorageDb.addEventListener("click", async () => {
+        const mode = radioStoragePostgres && radioStoragePostgres.checked ? "postgres" : "json";
+        const databaseUrl = cfgDtokDbUrl ? cfgDtokDbUrl.value.trim() : "";
+        try {
+          const updated = await invoke("set_storage_config", { mode, databaseUrl });
+          if (config) config.storage = updated;
+          setStorageDbStatus(
+            mode === "postgres"
+              ? "✓ PostgreSQL 저장소 설정이 .env에 저장 및 적용되었습니다."
+              : "✓ 로컬 JSON 저장소로 적용되었습니다."
+          );
+          setTemporaryStatus(`🗄️ 저장소 모드: ${mode.toUpperCase()}`, 3000);
+        } catch (err) {
+          setStorageDbStatus(String(err), true);
+        }
+      });
+    }
+
+    if (btnTestAppDb) {
+      btnTestAppDb.addEventListener("click", async () => {
+        const databaseUrl = cfgDtokDbUrl ? cfgDtokDbUrl.value.trim() : "";
+        btnTestAppDb.disabled = true;
+        setStorageDbStatus("PostgreSQL 연결 및 테이블 확인 중...");
+        try {
+          const msg = await invoke("test_app_db", { databaseUrl });
+          setStorageDbStatus(`✓ ${msg}`);
+        } catch (err) {
+          setStorageDbStatus(String(err), true);
+        } finally {
+          btnTestAppDb.disabled = false;
+        }
+      });
+    }
+
+    if (btnMigrateJsonDb) {
+      btnMigrateJsonDb.addEventListener("click", async () => {
+        const databaseUrl = cfgDtokDbUrl ? cfgDtokDbUrl.value.trim() : "";
+        btnMigrateJsonDb.disabled = true;
+        setStorageDbStatus("기존 로컬 JSON 데이터를 PostgreSQL로 가져오는 중...");
+        try {
+          const summary = await invoke("migrate_json_to_db", { databaseUrl });
+          setStorageDbStatus(`✓ ${summary.message}`);
+          setTemporaryStatus(`🗄️ ${summary.message}`, 4500);
+        } catch (err) {
+          setStorageDbStatus(String(err), true);
+        } finally {
+          btnMigrateJsonDb.disabled = false;
+        }
+      });
+    }
+
     if (cfgWebhookEnabled) {
       cfgWebhookEnabled.addEventListener("change", () => {
         updateWebhookFieldsVisibility();
         const isOn = cfgWebhookEnabled.checked;
         saveWebhookConfigImmediately(
           isOn
-            ? "외부 연동이 활성화되었습니다. Endpoint URL을 입력해 주세요."
+            ? "외부 연동이 활성화되었습니다. 전송 방식과 연결 정보를 입력해 주세요."
             : "외부 연동이 비활성화되었습니다."
+        );
+      });
+    }
+
+    if (radioWebhookHttp) {
+      radioWebhookHttp.addEventListener("change", () => {
+        updateWebhookFieldsVisibility();
+        saveWebhookConfigImmediately("✓ 전송 방식이 HTTP API로 설정되었습니다.");
+      });
+    }
+
+    if (radioWebhookPostgres) {
+      radioWebhookPostgres.addEventListener("change", () => {
+        updateWebhookFieldsVisibility();
+        saveWebhookConfigImmediately("✓ 전송 방식이 PostgreSQL Direct로 설정되었습니다.");
+      });
+    }
+
+    if (cfgWebhookUseAppDb) {
+      cfgWebhookUseAppDb.addEventListener("change", () => {
+        updateWebhookFieldsVisibility();
+        saveWebhookConfigImmediately(
+          cfgWebhookUseAppDb.checked
+            ? "✓ d-tok PostgreSQL DB 연결을 재사용하도록 설정되었습니다."
+            : "외부 연동 전용 PostgreSQL Connection String을 입력해 주세요."
         );
       });
     }
@@ -1990,6 +2171,35 @@
           return;
         }
         saveWebhookConfigImmediately("✓ 외부 연동 Endpoint가 저장되었습니다.");
+      });
+    }
+
+    if (btnApplyWebhookDb) {
+      btnApplyWebhookDb.addEventListener("click", () => {
+        const reuse = Boolean(cfgWebhookUseAppDb && cfgWebhookUseAppDb.checked);
+        const dbUrl = cfgWebhookDbUrl ? cfgWebhookDbUrl.value.trim() : "";
+        if (!reuse && !(dbUrl.startsWith("postgres://") || dbUrl.startsWith("postgresql://"))) {
+          setWebhookConfigStatus("postgres:// 또는 postgresql:// 로 시작하는 Connection String을 입력해 주세요.", true);
+          return;
+        }
+        saveWebhookConfigImmediately("✓ 외부 연동 PostgreSQL 설정이 .env에 저장되었습니다.");
+      });
+    }
+
+    if (btnTestWebhookDb) {
+      btnTestWebhookDb.addEventListener("click", async () => {
+        const useAppDb = Boolean(cfgWebhookUseAppDb && cfgWebhookUseAppDb.checked);
+        const databaseUrl = cfgWebhookDbUrl ? cfgWebhookDbUrl.value.trim() : "";
+        btnTestWebhookDb.disabled = true;
+        setWebhookConfigStatus("PostgreSQL Direct 연결 및 threads_inbox 테이블 확인 중...");
+        try {
+          const msg = await invoke("test_webhook_db", { useAppDb, databaseUrl });
+          setWebhookConfigStatus(`✓ ${msg}`);
+        } catch (err) {
+          setWebhookConfigStatus(String(err), true);
+        } finally {
+          btnTestWebhookDb.disabled = false;
+        }
       });
     }
 
@@ -2025,7 +2235,13 @@
         const candidate = pendingWebhookCandidate;
         if (!candidate) return;
         hideWebhookCaptureBanner();
-        setTemporaryStatus("🔗 외부 연동 서버로 대화 원문 전송 중...", 15000);
+        const isPgDirect = config?.webhook?.transport === "postgres";
+        setTemporaryStatus(
+          isPgDirect
+            ? "🗄️ PostgreSQL DB로 글감 직접 저장 중..."
+            : "🔗 외부 연동 서버로 대화 원문 전송 중...",
+          15000
+        );
 
         invoke("send_webhook_inbox", { payload: candidate })
           .then((res) => {
@@ -2033,7 +2249,10 @@
             setTemporaryStatus(`${prefix}${res?.message || "전송 완료"}`, 4500);
           })
           .catch((err) => {
-            setTemporaryStatus(`외부 연동 실패: ${err}`, 5500);
+            const rawErr = String(err || "알 수 없는 오류");
+            const errMsg = rawErr.startsWith("전송 실패") ? rawErr : `전송 실패: ${rawErr}`;
+            setTemporaryStatus(`❌ ${errMsg}`, 6500);
+            appendSystemNotice(`❌ ${errMsg}`);
           });
       });
     }
@@ -2134,6 +2353,8 @@
     bindKeyEyeToggle(toggleGeminiKeyVisibility, cfgGeminiKey);
     bindKeyEyeToggle(toggleOpenaiKeyVisibility, cfgOpenaiKey);
     bindKeyEyeToggle(toggleClaudeKeyVisibility, cfgClaudeKey);
+    bindKeyEyeToggle(toggleDtokDbUrlVisibility, cfgDtokDbUrl);
+    bindKeyEyeToggle(toggleWebhookDbUrlVisibility, cfgWebhookDbUrl);
 
     // Emoji modal events
     emojiModalClose.addEventListener("click", closeEmojiPickerModal);
