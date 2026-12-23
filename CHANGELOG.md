@@ -17,6 +17,9 @@
   - 배너 내 `🔒비공개 / 🌐공개` 1클릭 전환 및 논블로킹 전송(HTTP Mode B / PostgreSQL `threads_inbox` Direct INSERT, 중복 방지 `source_ref` 적용)
   - 전송 대상(HTTP 서버 / PostgreSQL DB)이 꺼져 있거나 연결 불가할 때 상태바와 채팅창 알림으로 **`❌ 전송 실패`** 명확히 표시
 
+### Fixed
+- **Anthropic Claude 연결 오류 수정**: Claude API 요청(대화 호출 및 백그라운드 메모 업데이트)에서 `temperature`·`top_p` 샘플링 파라미터를 제외해 해당 옵션을 허용하지 않는 최신 Claude 모델의 연결 실패(HTTP 400)를 해결하고 설정창 안내 문구를 갱신
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

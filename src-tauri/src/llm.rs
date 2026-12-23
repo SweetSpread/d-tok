@@ -483,7 +483,7 @@ async fn call_active_provider(
     match provider {
         "local" => call_local_llm(client, &cfg.local, messages, sampling).await,
         "openai" => call_openai(client, &cfg.openai, messages, sampling).await,
-        "claude" => call_claude(client, &cfg.claude, messages, sampling).await,
+        "claude" => call_claude(client, &cfg.claude, messages).await,
         _ => call_cloud_gemini(client, &cfg.cloud, messages, sampling).await,
     }
 }
@@ -945,11 +945,25 @@ async fn call_openai(
     Err("OpenAI 응답 본문이 비어 있습니다.".to_string())
 }
 
+fn build_claude_payload(
+    model: &str,
+    claude_messages: &[serde_json::Value],
+    system_prompt: &str,
+) -> serde_json::Value {
+    let mut payload_map = serde_json::Map::new();
+    payload_map.insert("model".to_string(), serde_json::json!(model));
+    payload_map.insert("messages".to_string(), serde_json::json!(claude_messages));
+    payload_map.insert("max_tokens".to_string(), serde_json::json!(1024));
+    if !system_prompt.is_empty() {
+        payload_map.insert("system".to_string(), serde_json::json!(system_prompt));
+    }
+    serde_json::Value::Object(payload_map)
+}
+
 async fn call_claude(
     client: &reqwest::Client,
     claude_cfg: &ClaudeConfig,
     messages: &[ChatCompletionMessage],
-    sampling: SamplingConfig,
 ) -> Result<String, String> {
     let api_key = get_anthropic_api_key(Some(claude_cfg));
     if api_key.is_empty() {
@@ -993,23 +1007,14 @@ async fn call_claude(
         );
     }
 
-    let claude_temp = (sampling.temperature.clamp(0.0, 1.0) * 100.0).round() / 100.0;
-    let mut payload_map = serde_json::Map::new();
-    payload_map.insert("model".to_string(), serde_json::json!(claude_cfg.model));
-    payload_map.insert("messages".to_string(), serde_json::json!(claude_messages));
-    payload_map.insert("max_tokens".to_string(), serde_json::json!(1024));
-    payload_map.insert("temperature".to_string(), serde_json::json!(claude_temp));
-    payload_map.insert("top_p".to_string(), serde_json::json!(sampling.top_p));
-    if !system_prompt.is_empty() {
-        payload_map.insert("system".to_string(), serde_json::json!(system_prompt));
-    }
+    let payload = build_claude_payload(&claude_cfg.model, &claude_messages, &system_prompt);
 
-    let mut resp = client
+    let resp = client
         .post(&claude_cfg.api_url)
         .header("x-api-key", &api_key)
         .header("anthropic-version", "2023-06-01")
         .header("content-type", "application/json")
-        .json(&serde_json::Value::Object(payload_map.clone()))
+        .json(&payload)
         .send()
         .await
         .map_err(|e| format!("ConnectError: {}", e))?;
@@ -1017,26 +1022,7 @@ async fn call_claude(
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
         let err_body = resp.text().await.unwrap_or_default();
-        // 최신 Claude 모델은 temperature와 top_p 동시 지정 시 400을 반환하므로 top_p를 빼고 1회 재시도
-        if code == 400 && (err_body.contains("top_p") || err_body.contains("temperature")) {
-            payload_map.remove("top_p");
-            resp = client
-                .post(&claude_cfg.api_url)
-                .header("x-api-key", &api_key)
-                .header("anthropic-version", "2023-06-01")
-                .header("content-type", "application/json")
-                .json(&serde_json::Value::Object(payload_map))
-                .send()
-                .await
-                .map_err(|e| format!("ConnectError: {}", e))?;
-            if !resp.status().is_success() {
-                let retry_code = resp.status().as_u16();
-                let retry_body = resp.text().await.unwrap_or_default();
-                return Err(format!("HTTPStatusError {}: {}", retry_code, retry_body));
-            }
-        } else {
-            return Err(format!("HTTPStatusError {}: {}", code, err_body));
-        }
+        return Err(format!("HTTPStatusError {}: {}", code, err_body));
     }
 
     let body: ClaudeResponse = resp
@@ -1284,12 +1270,11 @@ async fn update_memo_in_background(
         "claude" => {
             let api_key = get_anthropic_api_key(Some(&cfg.claude));
             if !api_key.is_empty() {
-                let payload = serde_json::json!({
-                    "model": cfg.claude.model,
-                    "messages": [{ "role": "user", "content": update_prompt }],
-                    "max_tokens": 1024,
-                    "temperature": 0.3,
-                });
+                let payload = build_claude_payload(
+                    &cfg.claude.model,
+                    &[serde_json::json!({ "role": "user", "content": update_prompt })],
+                    "",
+                );
                 if let Ok(resp) = client
                     .post(&cfg.claude.api_url)
                     .header("x-api-key", &api_key)
@@ -1552,5 +1537,25 @@ mod tests {
             formatted,
             "- jeebanoff - 'Timid' (앨범: GOOD THING., 2018, R&B/Soul)"
         );
+    }
+
+    #[test]
+    fn test_build_claude_payload_omits_sampling_params() {
+        let messages = vec![serde_json::json!({
+            "role": "user",
+            "content": "안녕"
+        })];
+        let payload = build_claude_payload("claude-opus-4-7", &messages, "시스템 프롬프트");
+        assert_eq!(payload["model"], "claude-opus-4-7");
+        assert_eq!(payload["max_tokens"], 1024);
+        assert_eq!(payload["system"], "시스템 프롬프트");
+        assert_eq!(payload["messages"], serde_json::json!(messages));
+        assert!(payload.get("temperature").is_none());
+        assert!(payload.get("top_p").is_none());
+
+        let payload_no_sys = build_claude_payload("claude-opus-4-7", &messages, "");
+        assert!(payload_no_sys.get("system").is_none());
+        assert!(payload_no_sys.get("temperature").is_none());
+        assert!(payload_no_sys.get("top_p").is_none());
     }
 }

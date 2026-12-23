@@ -16,7 +16,7 @@ Tauri v2(Rust)와 순수 HTML/CSS/JS로 제작되었습니다.
   - 난시 빛번짐을 줄인 `웜 페이퍼` 기본 테마 포함 5가지 내장 테마(`웜 페이퍼`, `세이지 미스트`, `소프트 라벤더`, `소프트 슬레이트`, `옵시디언 블랙`)
   - 설정창에서 배경·기본 글자·내 말풍선/폰트·AI 말풍선/폰트 색상을 각각 지정해 사용자 테마 생성·수정·삭제 및 실시간 미리보기 지원
 - **멀티 LLM 지원**: Google Gemini, OpenAI(ChatGPT), Anthropic Claude, Local LLM(MLX, Ollama, LM Studio, llama.cpp, 사용자 커스텀 프리셋)
-- **실시간 추론 파라미터 조절**: 설정창(`⚙`)에서 `Temperature`, `Top-P`, `Min-P (Local)` 수정 시 즉시 반영
+- **실시간 추론 파라미터 조절**: 설정창(`⚙`)에서 `Temperature`, `Top-P`, `Min-P (Local)` 수정 시 즉시 반영 (Anthropic Claude는 샘플링 파라미터 미전송 · 모델 기본값 사용)
 - **맥락 유지 & 기억 관리**: 대화 히스토리 정규화, 롤링 대화 흐름 요약, 장기 메모 감쇄 관리, 백그라운드 알람
 - **음악 연동**:
   - iTunes Search API 온디맨드 곡 검색
