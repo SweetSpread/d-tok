@@ -26,7 +26,9 @@ use crate::db::{
     MigrationSummary, migrate_json_to_postgres, reset_app_pool, test_app_db_connection,
     test_webhook_db_connection,
 };
-use crate::llm::{LlmResult, execute_chat_turn};
+use crate::llm::{
+    LlmResult, begin_request, cancel_active_request, execute_chat_turn, is_request_active,
+};
 use crate::music::{
     MusicLibraryStatus, clear_apple_music_library, get_music_library_status as fetch_music_status,
     sync_apple_music_library,
@@ -124,10 +126,19 @@ async fn send_user_message(
         });
     }
 
-    let result = execute_chat_turn(&current_history, false, false, None, Some(app)).await;
+    let request_gen = begin_request();
+    let result = execute_chat_turn(
+        &current_history,
+        false,
+        false,
+        None,
+        Some(app),
+        request_gen,
+    )
+    .await;
 
-    // Append assistant reply to log only on non-error turns so transient errors don't pollute context
-    if !result.is_error {
+    // Append assistant reply to log only on non-error, non-cancelled turns
+    if !result.is_error && !result.cancelled && is_request_active(request_gen) {
         let res_emotion = result.emotion.as_deref().unwrap_or("grinning_face");
         append_chat_log(
             "assistant",
@@ -142,8 +153,9 @@ async fn send_user_message(
 
 #[tauri::command]
 async fn trigger_greeting_turn(history: Vec<ChatMessage>) -> Result<LlmResult, String> {
-    let result = execute_chat_turn(&history, false, true, None, None).await;
-    if !result.is_error {
+    let request_gen = begin_request();
+    let result = execute_chat_turn(&history, false, true, None, None, request_gen).await;
+    if !result.is_error && !result.cancelled && is_request_active(request_gen) {
         let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let res_emotion = result.emotion.as_deref().unwrap_or("grinning_face");
         append_chat_log(
@@ -158,8 +170,9 @@ async fn trigger_greeting_turn(history: Vec<ChatMessage>) -> Result<LlmResult, S
 
 #[tauri::command]
 async fn trigger_idle_turn(history: Vec<ChatMessage>) -> Result<LlmResult, String> {
-    let result = execute_chat_turn(&history, true, false, None, None).await;
-    if !result.is_error {
+    let request_gen = begin_request();
+    let result = execute_chat_turn(&history, true, false, None, None, request_gen).await;
+    if !result.is_error && !result.cancelled && is_request_active(request_gen) {
         let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let res_emotion = result.emotion.as_deref().unwrap_or("grinning_face");
         append_chat_log(
@@ -177,8 +190,10 @@ async fn trigger_alarm_turn(
     history: Vec<ChatMessage>,
     alarm_task: String,
 ) -> Result<LlmResult, String> {
-    let result = execute_chat_turn(&history, false, false, Some(&alarm_task), None).await;
-    if !result.is_error {
+    let request_gen = begin_request();
+    let result =
+        execute_chat_turn(&history, false, false, Some(&alarm_task), None, request_gen).await;
+    if !result.is_error && !result.cancelled && is_request_active(request_gen) {
         let now_str = Local::now().format("%Y-%m-%d %H:%M").to_string();
         let res_emotion = result.emotion.as_deref().unwrap_or("grinning_face");
         append_chat_log(
@@ -192,7 +207,13 @@ async fn trigger_alarm_turn(
 }
 
 #[tauri::command]
+fn cancel_active_chat_request() -> u64 {
+    cancel_active_request()
+}
+
+#[tauri::command]
 fn toggle_provider() -> AppConfig {
+    cancel_active_request();
     let mut cfg = load_config();
     let next = match cfg.active_provider.as_str() {
         "cloud" | "gemini" => "openai",
@@ -834,7 +855,11 @@ fn set_sampling_params(temperature: f64, top_p: f64, min_p: f64) -> SamplingPara
 #[tauri::command]
 fn save_settings(settings: SettingsPayload) -> AppConfig {
     let mut cfg = load_config();
+    let provider_changed = cfg.active_provider != settings.active_provider;
     cfg.active_provider = settings.active_provider;
+    if provider_changed {
+        cancel_active_request();
+    }
     let cleaned_custom_themes: Vec<CustomTheme> = settings
         .custom_themes
         .iter()
@@ -971,6 +996,7 @@ pub fn run() {
             trigger_greeting_turn,
             trigger_idle_turn,
             trigger_alarm_turn,
+            cancel_active_chat_request,
             toggle_provider,
             create_backup,
             get_backup_info,

@@ -1,7 +1,10 @@
 use chrono::Local;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Notify;
 
 use crate::config::{
     AppConfig, ClaudeConfig, CloudConfig, LocalConfig, OpenAiConfig, get_anthropic_api_key,
@@ -42,6 +45,52 @@ pub struct LlmResult {
     pub is_error: bool,
     #[serde(default)]
     pub searched_music: Option<String>,
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+static ACTIVE_REQUEST_GEN: AtomicU64 = AtomicU64::new(0);
+static CANCEL_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+pub fn begin_request() -> u64 {
+    let next = ACTIVE_REQUEST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    CANCEL_NOTIFY.notify_waiters();
+    next
+}
+
+pub fn cancel_active_request() -> u64 {
+    let next = ACTIVE_REQUEST_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    CANCEL_NOTIFY.notify_waiters();
+    next
+}
+
+pub fn is_request_active(request_gen: u64) -> bool {
+    ACTIVE_REQUEST_GEN.load(Ordering::SeqCst) == request_gen
+}
+
+async fn wait_for_cancellation(request_gen: u64) {
+    loop {
+        let notified = CANCEL_NOTIFY.notified();
+        if !is_request_active(request_gen) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+fn cancelled_result(provider: String, is_alarm_trigger: bool) -> LlmResult {
+    LlmResult {
+        emotion: None,
+        reply: String::new(),
+        new_alarm: None,
+        cancel_alarm: None,
+        new_nickname: None,
+        used_provider: provider,
+        is_alarm_trigger,
+        is_error: false,
+        searched_music: None,
+        cancelled: true,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +170,7 @@ pub async fn execute_chat_turn(
     is_greeting: bool,
     alarm_task: Option<&str>,
     app: Option<AppHandle>,
+    request_gen: u64,
 ) -> LlmResult {
     let cfg = load_config();
     let provider = cfg.active_provider.clone();
@@ -272,8 +322,12 @@ pub async fn execute_chat_turn(
         .build()
         .unwrap_or_default();
 
-    let mut call_res =
-        call_active_provider(&client, &cfg, &provider, &api_messages, sampling).await;
+    let mut call_res = tokio::select! {
+        res = call_active_provider(&client, &cfg, &provider, &api_messages, sampling) => res,
+        _ = wait_for_cancellation(request_gen) => {
+            return cancelled_result(provider, alarm_task.is_some());
+        }
+    };
     let mut searched_music: Option<String> = None;
 
     // 1차 응답에서 music_search가 요청된 경우 iTunes 실제 카탈로그를 조회해 2차 검증 응답 생성
@@ -285,7 +339,12 @@ pub async fn execute_chat_turn(
                     if let Some(raw_query) = parsed_first.music_search {
                         let clean_query = raw_query.trim().to_string();
                         if !clean_query.is_empty() && clean_query.to_lowercase() != "null" {
-                            let tracks_res = search_itunes_tracks(&client, &clean_query).await;
+                            let tracks_res = tokio::select! {
+                                res = search_itunes_tracks(&client, &clean_query) => res,
+                                _ = wait_for_cancellation(request_gen) => {
+                                    return cancelled_result(provider, alarm_task.is_some());
+                                }
+                            };
                             searched_music = Some(clean_query.clone());
 
                             let grounding_block = match tracks_res {
@@ -329,19 +388,27 @@ pub async fn execute_chat_turn(
                                 top_p: sampling.top_p,
                                 min_p: sampling.min_p,
                             };
-                            call_res = call_active_provider(
-                                &client,
-                                &cfg,
-                                &provider,
-                                &grounded_messages,
-                                grounded_sampling,
-                            )
-                            .await;
+                            call_res = tokio::select! {
+                                res = call_active_provider(
+                                    &client,
+                                    &cfg,
+                                    &provider,
+                                    &grounded_messages,
+                                    grounded_sampling,
+                                ) => res,
+                                _ = wait_for_cancellation(request_gen) => {
+                                    return cancelled_result(provider, alarm_task.is_some());
+                                }
+                            };
                         }
                     }
                 }
             }
         }
+    }
+
+    if !is_request_active(request_gen) {
+        return cancelled_result(provider, alarm_task.is_some());
     }
 
     let mut emotion: Option<String> = None;
@@ -382,6 +449,9 @@ pub async fn execute_chat_turn(
             } else if err_msg.contains("503") {
                 emotion = Some("yawning_face".to_string());
                 reply = "아 잠깐만요, 지금 서버 쪽에 과부하가 걸렸나 봐요. 조금 있다가 다시 말 걸어주세요.".to_string();
+            } else if err_msg.contains("TimeoutError") {
+                emotion = Some("woozy_face".to_string());
+                reply = "응답 시간이 초과되었어요. 로컬 모델이 로딩 중이거나 생성이 길어졌을 수 있어요. 잠시 후 다시 말해 주세요.".to_string();
             } else if err_msg.contains("ConnectError")
                 || err_msg.contains("error trying to connect")
             {
@@ -398,6 +468,10 @@ pub async fn execute_chat_turn(
                 reply = format!("머리가 잠깐 멍해졌어요.. ({})", err_msg);
             }
         }
+    }
+
+    if !is_request_active(request_gen) {
+        return cancelled_result(provider, alarm_task.is_some());
     }
 
     // Process new nickname if received
@@ -474,6 +548,7 @@ pub async fn execute_chat_turn(
         is_alarm_trigger: alarm_task.is_some(),
         is_error,
         searched_music,
+        cancelled: false,
     }
 }
 
@@ -485,7 +560,7 @@ async fn call_active_provider(
     sampling: SamplingConfig,
 ) -> Result<String, String> {
     match provider {
-        "local" => call_local_llm(client, &cfg.local, messages, sampling).await,
+        "local" => call_local_llm(&cfg.local, messages, sampling).await,
         "openai" => call_openai(client, &cfg.openai, messages, sampling).await,
         "claude" => call_claude(client, &cfg.claude, messages).await,
         _ => call_cloud_gemini(client, &cfg.cloud, messages, sampling).await,
@@ -806,50 +881,87 @@ fn build_local_payload(
     serde_json::Value::Object(map)
 }
 
-async fn call_local_llm(
+fn format_reqwest_error(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        format!("TimeoutError: {}", e)
+    } else if e.is_connect() {
+        format!("ConnectError: {}", e)
+    } else {
+        format!("RequestError: {}", e)
+    }
+}
+
+fn build_local_http_client(timeout_secs: u64) -> reqwest::Client {
+    reqwest::Client::builder()
+        .http1_only()
+        .no_proxy()
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent("d-tok/0.1")
+        .build()
+        .unwrap_or_default()
+}
+
+fn build_local_request(
     client: &reqwest::Client,
+    local_cfg: &LocalConfig,
+    payload: &serde_json::Value,
+) -> reqwest::RequestBuilder {
+    let mut req = client
+        .post(&local_cfg.api_url)
+        .header("Connection", "close")
+        .json(payload);
+    let key = local_cfg.api_key.trim();
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", key));
+    }
+    req
+}
+
+async fn call_local_llm(
     local_cfg: &LocalConfig,
     messages: &[ChatCompletionMessage],
     sampling: SamplingConfig,
 ) -> Result<String, String> {
+    let client = build_local_http_client(300);
     let payload = build_local_payload(&local_cfg.model, messages, sampling, true);
 
-    let mut resp = client
-        .post(&local_cfg.api_url)
-        .header("Authorization", format!("Bearer {}", local_cfg.api_key))
-        .json(&payload)
+    let mut resp = build_local_request(&client, local_cfg, &payload)
         .send()
         .await
-        .map_err(|e| format!("ConnectError: {}", e))?;
+        .map_err(format_reqwest_error)?;
 
-    // 일부 로컬 서버가 min_p 파라미터를 지원하지 않아 400/422를 반환하면 min_p 제외 후 재시도
+    // 일부 로컬 서버가 min_p 파라미터를 지원하지 않아 400/422를 반환하면 응답 본문을 비운 뒤 min_p 제외 재시도
     if matches!(resp.status().as_u16(), 400 | 422) && sampling.min_p > 0.0 {
+        let _ = resp.bytes().await;
         let retry_payload = build_local_payload(&local_cfg.model, messages, sampling, false);
-        resp = client
-            .post(&local_cfg.api_url)
-            .header("Authorization", format!("Bearer {}", local_cfg.api_key))
-            .json(&retry_payload)
+        resp = build_local_request(&client, local_cfg, &retry_payload)
             .send()
             .await
-            .map_err(|e| format!("ConnectError: {}", e))?;
+            .map_err(format_reqwest_error)?;
     }
 
-    // 일부 구형 로컬 Jinja 템플릿이 system role을 거부(400/422)할 때 첫 user 메시지로 병합해 1회 재시도
+    // 일부 구형 로컬 Jinja 템플릿이 system role을 거부(400/422)할 때 응답 본문을 비운 뒤 첫 user 메시지로 병합해 1회 재시도
     if matches!(resp.status().as_u16(), 400 | 422) && messages.iter().any(|m| m.role == "system") {
+        let _ = resp.bytes().await;
         let fallback_msgs = merge_system_into_first_user(messages);
         let fallback_payload =
             build_local_payload(&local_cfg.model, &fallback_msgs, sampling, false);
-        resp = client
-            .post(&local_cfg.api_url)
-            .header("Authorization", format!("Bearer {}", local_cfg.api_key))
-            .json(&fallback_payload)
+        resp = build_local_request(&client, local_cfg, &fallback_payload)
             .send()
             .await
-            .map_err(|e| format!("ConnectError: {}", e))?;
+            .map_err(format_reqwest_error)?;
     }
 
     if !resp.status().is_success() {
-        return Err(format!("HTTPStatusError {}", resp.status().as_u16()));
+        let code = resp.status().as_u16();
+        let err_body = resp.text().await.unwrap_or_default();
+        let short_body: String = err_body.trim().chars().take(240).collect();
+        if short_body.is_empty() {
+            return Err(format!("HTTPStatusError {}", code));
+        }
+        return Err(format!("HTTPStatusError {}: {}", code, short_body));
     }
 
     let body: ChatCompletionResponse = resp
@@ -1227,23 +1339,25 @@ async fn update_memo_in_background(
 
     match provider.as_str() {
         "local" => {
+            let local_client = build_local_http_client(180);
             let payload = serde_json::json!({
                 "model": cfg.local.model,
                 "messages": [{ "role": "user", "content": update_prompt }],
                 "temperature": 0.3,
                 "max_tokens": 1024,
             });
-            if let Ok(resp) = client
-                .post(&cfg.local.api_url)
-                .header("Authorization", format!("Bearer {}", cfg.local.api_key))
-                .json(&payload)
+            if let Ok(resp) = build_local_request(&local_client, &cfg.local, &payload)
                 .send()
                 .await
             {
-                if let Ok(body) = resp.json::<ChatCompletionResponse>().await {
-                    if let Some(c) = body.choices.into_iter().next() {
-                        res_text = Some(c.message.content);
+                if resp.status().is_success() {
+                    if let Ok(body) = resp.json::<ChatCompletionResponse>().await {
+                        if let Some(c) = body.choices.into_iter().next() {
+                            res_text = Some(c.message.content);
+                        }
                     }
+                } else {
+                    let _ = resp.bytes().await;
                 }
             }
         }
@@ -1561,5 +1675,53 @@ mod tests {
         assert!(payload_no_sys.get("system").is_none());
         assert!(payload_no_sys.get("temperature").is_none());
         assert!(payload_no_sys.get("top_p").is_none());
+    }
+
+    #[test]
+    fn test_build_local_request_sets_connection_close_and_optional_auth() {
+        let client = build_local_http_client(300);
+        let payload = serde_json::json!({ "model": "test", "messages": [] });
+
+        let cfg_with_key = LocalConfig {
+            api_url: "http://127.0.0.1:8080/v1/chat/completions".to_string(),
+            model: "test".to_string(),
+            api_key: "secret".to_string(),
+            preset: "mlx".to_string(),
+            custom_presets: Vec::new(),
+        };
+        let req = build_local_request(&client, &cfg_with_key, &payload)
+            .build()
+            .unwrap();
+        assert_eq!(req.headers().get("connection").unwrap(), "close");
+        assert_eq!(req.headers().get("authorization").unwrap(), "Bearer secret");
+
+        let cfg_empty_key = LocalConfig {
+            api_key: "   ".to_string(),
+            ..cfg_with_key
+        };
+        let req_no_auth = build_local_request(&client, &cfg_empty_key, &payload)
+            .build()
+            .unwrap();
+        assert_eq!(req_no_auth.headers().get("connection").unwrap(), "close");
+        assert!(req_no_auth.headers().get("authorization").is_none());
+    }
+
+    #[test]
+    fn test_request_generation_cancellation() {
+        let g1 = begin_request();
+        assert!(is_request_active(g1));
+
+        let g2 = begin_request();
+        assert!(!is_request_active(g1));
+        assert!(is_request_active(g2));
+
+        let g3 = cancel_active_request();
+        assert!(!is_request_active(g2));
+        assert!(is_request_active(g3));
+
+        let cancelled = cancelled_result("local".to_string(), false);
+        assert!(cancelled.cancelled);
+        assert!(!cancelled.is_error);
+        assert!(cancelled.reply.is_empty());
     }
 }

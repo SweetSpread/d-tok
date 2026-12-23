@@ -150,6 +150,12 @@
   let currentCustomThemes = [];
   let editingCustomThemeId = null;
   let pendingWebhookCandidate = null;
+  let pendingRequestSeq = 0;
+  let pendingBubbleEl = null;
+  let pendingElapsedTimer = null;
+  let pendingStartedAt = 0;
+  let pendingStatusPrefix = "응답 대기 중";
+  let isTempStatusActive = false;
 
   const BUILTIN_THEMES = [
     { id: "warm-paper", name: "웜 페이퍼", desc: "기본 · 난시 편함", bg: "#F6F3EC", border: "#D8D0C0", text: "#2B2825", accent: "#446A9E", userText: "#FAF8F4", assistant: "#EAE4D9", asstText: "#2B2825" },
@@ -281,13 +287,35 @@
     return "온라인 · 최근 20일 대화 보관";
   }
 
+  function getProviderWaitLabel(prov) {
+    if (prov === "local") return "Local 모델 대기 중";
+    if (prov === "openai") return "ChatGPT 대기 중";
+    if (prov === "claude") return "Claude 대기 중";
+    return "Gemini 대기 중";
+  }
+
+  function getProviderDisplayLabel(prov) {
+    if (prov === "local") return `로컬 LLM (${config.local?.model || "local"})`;
+    if (prov === "openai") return `ChatGPT (${config.openai?.model || "gpt-4o-mini"})`;
+    if (prov === "claude") return `Claude (${config.claude?.model || "claude"})`;
+    return `Gemini (${config.cloud?.primary_model || "gemini"})`;
+  }
+
+  function formatPendingStatusText() {
+    const elapsedSec = Math.max(0, Math.floor((Date.now() - pendingStartedAt) / 1000));
+    return `${pendingStatusPrefix} · ${elapsedSec}s`;
+  }
+
   function setTemporaryStatus(text, durationMs = 3000) {
     if (statusResetTimer) {
       clearTimeout(statusResetTimer);
     }
+    isTempStatusActive = true;
     statusLabel.textContent = text;
     statusResetTimer = setTimeout(() => {
-      statusLabel.textContent = isThinking ? "입력 중..." : getDefaultStatusText();
+      statusResetTimer = null;
+      isTempStatusActive = false;
+      statusLabel.textContent = isThinking ? formatPendingStatusText() : getDefaultStatusText();
     }, durationMs);
   }
 
@@ -1490,10 +1518,14 @@
       custom_presets: currentCustomPresets,
     };
 
+    const prevProvider = config?.active_provider;
     try {
       const updatedCfg = await invoke("save_settings", { settings: payload });
       config = updatedCfg;
       refreshProviderButton();
+      if (isThinking && prevProvider !== updatedCfg.active_provider) {
+        cancelActiveTurn("엔진을 변경하여 이전 요청을 중단했습니다.", true, false);
+      }
       try {
         const latestBackup = await invoke("get_backup_info");
         renderBackupInfo(latestBackup);
@@ -1568,6 +1600,126 @@
     }
   }
 
+  function clearPendingBubble() {
+    if (pendingElapsedTimer) {
+      clearInterval(pendingElapsedTimer);
+      pendingElapsedTimer = null;
+    }
+    if (pendingBubbleEl && pendingBubbleEl.parentNode) {
+      pendingBubbleEl.parentNode.removeChild(pendingBubbleEl);
+    }
+    pendingBubbleEl = null;
+  }
+
+  function startPendingTurn(customLabel = null, emotionOverride = "thinking_face") {
+    clearPendingBubble();
+    const seq = ++pendingRequestSeq;
+    isThinking = true;
+    pendingStatusPrefix = customLabel || getProviderWaitLabel(config?.active_provider);
+    pendingStartedAt = Date.now();
+
+    const initialText = `${pendingStatusPrefix} · 0s`;
+    if (!isTempStatusActive) {
+      statusLabel.textContent = initialText;
+    }
+    setEmotion(emotionOverride, false);
+    showBubble(`${pendingStatusPrefix}...`, 0);
+
+    // UI-only placeholder bubble (not added to renderedMessages or lastRenderedRole)
+    const row = document.createElement("div");
+    row.className = "msg-row role-assistant pending-row";
+    if (lastRenderedRole && lastRenderedRole !== "assistant") {
+      row.classList.add("spacing-top");
+    }
+
+    const avatarDiv = document.createElement("div");
+    avatarDiv.className = "msg-avatar pending-avatar";
+    const avatarImg = document.createElement("img");
+    avatarImg.src = emojiMap.get(emotionOverride) || emojiMap.get("thinking_face") || emojiMap.get("grinning_face") || allEmojis[0]?.data_url || "";
+    avatarImg.alt = emotionOverride;
+    avatarDiv.appendChild(avatarImg);
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble bubble-pending";
+
+    const dots = document.createElement("span");
+    dots.className = "typing-dots";
+    dots.setAttribute("aria-hidden", "true");
+    dots.innerHTML = "<span></span><span></span><span></span>";
+
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "pending-label-text";
+    labelSpan.textContent = initialText;
+
+    bubble.appendChild(dots);
+    bubble.appendChild(labelSpan);
+
+    const meta = document.createElement("div");
+    meta.className = "msg-meta pending-meta";
+
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button";
+    stopBtn.className = "btn-stop-request";
+    stopBtn.textContent = "중단";
+    stopBtn.title = "진행 중인 응답 요청 중단";
+    stopBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      cancelActiveTurn("요청을 중단했어요.");
+    });
+
+    meta.appendChild(stopBtn);
+    row.appendChild(avatarDiv);
+    row.appendChild(bubble);
+    row.appendChild(meta);
+
+    msgContainer.appendChild(row);
+    pendingBubbleEl = row;
+    scrollToBottom();
+
+    pendingElapsedTimer = setInterval(() => {
+      if (seq !== pendingRequestSeq) {
+        clearPendingBubble();
+        return;
+      }
+      const textNow = formatPendingStatusText();
+      labelSpan.textContent = textNow;
+      if (!isTempStatusActive) {
+        statusLabel.textContent = textNow;
+      }
+      bubbleText.textContent = textNow;
+    }, 1000);
+
+    return seq;
+  }
+
+  function finishPendingTurn(seq, restoreStatus = false) {
+    if (seq !== pendingRequestSeq) return;
+    clearPendingBubble();
+    isThinking = false;
+    if (restoreStatus && !isTempStatusActive) {
+      statusLabel.textContent = getDefaultStatusText();
+    }
+  }
+
+  function cancelActiveTurn(noticeText = "요청을 중단했어요.", addNotice = true, sendBackendCancel = true) {
+    if (!isThinking && !pendingBubbleEl) return false;
+    pendingRequestSeq += 1;
+    clearPendingBubble();
+    isThinking = false;
+    setEmotion(currentEmotion, false);
+    if (sendBackendCancel) {
+      invoke("cancel_active_chat_request").catch(() => {});
+    }
+    if (noticeText) {
+      setTemporaryStatus(noticeText, 3000);
+      showBubble(noticeText, 2500);
+      if (addNotice) {
+        appendSystemNotice(noticeText);
+      }
+    }
+    return true;
+  }
+
   // Sending Messages
   async function sendMessage(text) {
     const clean = text.trim();
@@ -1577,41 +1729,42 @@
     chatInput.style.height = "36px";
     floatInput.value = "";
 
-    isThinking = true;
-    statusLabel.textContent = "입력 중...";
-    setEmotion("thinking_face", false);
-    showBubble("...", 0);
-
     const now = new Date();
     const pad = (n) => String(n).padStart(2, "0");
     const nowStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
 
-    // Append to UI
+    // Append user message first so pending bubble sits right below it and never enters historyPayload
     appendChatBubble("user", clean, nowStr);
 
-    try {
-      const historyPayload = renderedMessages.map((m) => ({
-        role: m.role,
-        content: m.content,
-        timestamp: m.timestamp,
-        emotion: m.emotion,
-      }));
+    const historyPayload = renderedMessages.map((m) => ({
+      role: m.role,
+      content: m.content,
+      timestamp: m.timestamp,
+      emotion: m.emotion,
+    }));
 
+    const seq = startPendingTurn();
+
+    try {
       const res = await invoke("send_user_message", {
         text: clean,
         history: historyPayload,
       });
 
+      if (seq !== pendingRequestSeq || res?.cancelled) return;
+      clearPendingBubble();
       handleLlmReply(res);
     } catch (err) {
+      if (seq !== pendingRequestSeq) return;
       console.error("Message send error:", err);
+      clearPendingBubble();
       handleLlmReply({
         emotion: "woozy_face",
         reply: `머리가 잠깐 멍해졌어요.. (${err})`,
         is_alarm_trigger: false,
       });
     } finally {
-      isThinking = false;
+      finishPendingTurn(seq, false);
     }
   }
 
@@ -1746,12 +1899,22 @@
 
     // Top control buttons
     providerBtn.addEventListener("click", async () => {
+      const wasThinking = isThinking || Boolean(pendingBubbleEl);
+      if (wasThinking) {
+        cancelActiveTurn(null, false, false);
+      }
       try {
         const nextCfg = await invoke("toggle_provider");
         config = nextCfg;
         refreshProviderButton();
-        const label = config.active_provider === "local" ? `로컬 LLM (${config.local?.model || "local"})` : "Cloud Gemini";
-        setTemporaryStatus(`엔진 전환: ${label}`, 3500);
+        const label = getProviderDisplayLabel(config.active_provider);
+        if (wasThinking) {
+          appendSystemNotice(`엔진을 전환하여 이전 요청을 중단했습니다 (${label})`);
+          setTemporaryStatus(`엔진 전환: ${label} · 이전 요청 중단`, 3500);
+          showBubble(`엔진 전환: ${label}`, 3000);
+        } else {
+          setTemporaryStatus(`엔진 전환: ${label}`, 3500);
+        }
       } catch (err) {
         console.error("Failed to toggle provider:", err);
       }
@@ -2368,31 +2531,32 @@
       const taskStr = event.payload || "할 일";
       playAlarmBeep();
       shakeWindow();
-      isThinking = true;
-      statusLabel.textContent = "알람 안내 중...";
-      setEmotion("thinking_face", false);
+      const historyPayload = renderedMessages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        timestamp: m.timestamp,
+        emotion: m.emotion,
+      }));
+      const seq = startPendingTurn("알람 안내 대기 중");
       showBubble(`알람: ${taskStr}`, 25000);
 
       try {
-        const historyPayload = renderedMessages.map((m) => ({
-          role: m.role,
-          content: m.content,
-          timestamp: m.timestamp,
-          emotion: m.emotion,
-        }));
         const res = await invoke("trigger_alarm_turn", {
           history: historyPayload,
           alarmTask: taskStr,
         });
+        if (seq !== pendingRequestSeq || res?.cancelled) return;
+        clearPendingBubble();
         handleLlmReply(res);
       } catch (err) {
         console.error("Alarm trigger error:", err);
       } finally {
-        isThinking = false;
+        finishPendingTurn(seq, true);
       }
     });
 
     listen("dtok://wake", async () => {
+      if (isThinking) return;
       triggerGreeting();
     });
 
@@ -2404,50 +2568,55 @@
 
     listen("dtok://idle", async () => {
       if (isThinking) return;
-      isThinking = true;
-      try {
-        const historyPayload = renderedMessages.map((m) => ({
-          role: m.role,
-          content: m.content,
-          timestamp: m.timestamp,
-          emotion: m.emotion,
-        }));
-        const res = await invoke("trigger_idle_turn", {
-          history: historyPayload,
-        });
-        handleLlmReply(res);
-      } catch (err) {
-        console.error("Idle turn error:", err);
-      } finally {
-        isThinking = false;
-      }
-    });
-  }
-
-  async function triggerGreeting() {
-    isThinking = true;
-    statusLabel.textContent = "입력 중...";
-    setEmotion("thinking_face", false);
-    showBubble("...", 0);
-
-    try {
       const historyPayload = renderedMessages.map((m) => ({
         role: m.role,
         content: m.content,
         timestamp: m.timestamp,
         emotion: m.emotion,
       }));
+      const seq = startPendingTurn();
+      try {
+        const res = await invoke("trigger_idle_turn", {
+          history: historyPayload,
+        });
+        if (seq !== pendingRequestSeq || res?.cancelled) return;
+        clearPendingBubble();
+        handleLlmReply(res);
+      } catch (err) {
+        console.error("Idle turn error:", err);
+      } finally {
+        finishPendingTurn(seq, true);
+      }
+    });
+  }
+
+  async function triggerGreeting() {
+    const historyPayload = renderedMessages.map((m) => ({
+      role: m.role,
+      content: m.content,
+      timestamp: m.timestamp,
+      emotion: m.emotion,
+    }));
+    const seq = startPendingTurn();
+
+    try {
       const res = await invoke("trigger_greeting_turn", {
         history: historyPayload,
       });
+      if (seq !== pendingRequestSeq || res?.cancelled) return;
+      clearPendingBubble();
       handleLlmReply(res);
     } catch (err) {
+      if (seq !== pendingRequestSeq) return;
       console.error("Greeting trigger error:", err);
+      clearPendingBubble();
       setEmotion("grinning_face");
-      statusLabel.textContent = getDefaultStatusText();
+      if (!isTempStatusActive) {
+        statusLabel.textContent = getDefaultStatusText();
+      }
       showBubble("안녕하세요! 준비가 완료됐어요.", 10000);
     } finally {
-      isThinking = false;
+      finishPendingTurn(seq, true);
     }
   }
 
