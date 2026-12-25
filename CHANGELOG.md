@@ -21,6 +21,8 @@
   - 대기 말풍선 옆 **`[중단]`** 버튼 클릭 또는 대기 중 상단 엔진 전환·설정창 엔진 변경 시, 백엔드 세대 취소(`request_gen` + `tokio::sync::Notify`)로 진행 중인 요청을 즉시 중단하고 로그·메모·닉네임·알람 오염을 방지
 - **앱 오류 파일 로깅 (`dtok_app.log`)**:
   - DB·Webhook·LLM 오류 및 패닉 발생 시 로컬 데이터 경로의 `dtok_app.log`에 타임스탬프와 함께 기록(512KB 초과 시 `dtok_app.log.1`로 로테이션, DB URL 비밀번호 마스킹 유지)
+- **macOS 원클릭 빌드·등록·정리 스크립트 (`scripts/install_macos.sh`)**:
+  - `d-tok.app` 릴리스 빌드 → `/Applications/d-tok.app` 안전 교체(`.new` 스테이징) → `src-tauri/target/release` 자동 정리 및 단계별 오류 안내·macOS 알림 센터 팝업(`--open`, `--keep-release`, `--no-notify` 옵션 지원)
 
 ### Changed
 - **프롬프트 다이어트 및 KV Prefix 캐싱 최적화**:

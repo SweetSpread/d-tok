@@ -46,6 +46,12 @@ cargo tauri build
 - macOS: `src-tauri/target/release/bundle/macos/d-tok.app` / `dmg/*.dmg`
 - Windows: `src-tauri/target/release/bundle/nsis/*.exe` / `msi/*.msi`
 
+#### macOS 원클릭 빌드·등록·정리 스크립트
+```bash
+./scripts/install_macos.sh [--open] [--keep-release] [--no-notify]
+```
+- `d-tok.app` 빌드 → 실행 중인 앱 종료 후 `/Applications/d-tok.app` 안전 교체 → `src-tauri/target/release` 임시 파일 자동 정리 및 완료/오류 시 macOS 알림 센터 팝업 표시
+
 ## 외부 연동 (Webhook · 주요 대화 자동 추출)
 
 기본값은 **OFF**이며, `⚙` 설정창의 **🔗 외부 연동 (Webhook)** 토글을 켜고 **HTTP API** 또는 **PostgreSQL Direct** 방식을 선택해 사용할 수 있습니다.
