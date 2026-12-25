@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 ### Added
 - **데이터 저장소 분기 (로컬 JSON / PostgreSQL)**:
   - 설정창(`⚙`)에 `🗄️ 데이터 저장소` 섹션 추가: 기본 `로컬 JSON` 모드 유지, `PostgreSQL DB` 선택 시 `DTOK_DATABASE_URL`을 `.env`에 `dbstring`으로 저장(비밀번호 마스킹 처리)
@@ -36,6 +38,7 @@
 - **상단 엔진 전환 상태 문구 수정**: `local` 외 모든 엔진 전환 시 `"Cloud Gemini"`로 고정 표시되던 문제를 실제 선택 엔진명·모델명이 나오도록 수정
 - **로컬 추론(reasoning) 모델 응답 잘림 및 `ParseError` 수정**: 로컬 LLM 요청의 `max_tokens`를 `4096`으로 상향하고 `ChoiceMessage.content`를 `Option<String>`으로 변경해, 추론 토큰 소진으로 `content`가 `null`이 반환될 때 `ParseError` 대신 `finish_reason`/`reasoning` 기반의 실제 원인을 안내하도록 개선
 - **PostgreSQL Direct 전송 패닉 및 오류 원인 은폐 수정**: `threads_inbox` 삽입 쿼리를 `RETURNING id::text` + `try_get::<String, _>(0)`로 바꿔 `id` 컬럼 타입(`INT4`/`INT8`/`UUID`/`TEXT`) 불일치 패닉을 방지하고, `run_db_async`/`run_db_sync`가 `JoinHandle`을 직접 대기해 패닉 시 실제 원인을 반환·기록하도록 개선
+- **재접속·장시간 공백 문맥 꼬임 보정**: 첫인사가 연결 오류로 실패한 뒤 앱 재실행 첫 대화이거나 직전 유효 대화로부터 20분 이상 공백이 생긴 경우, 정적 `system` 프롬프트(KV 캐시)를 깨지 않고 마지막 `user` 메시지의 `<참고>`에 재접속·공백 안내와 현재 시각을 조건부 주입하고 타임아웃 오류 응답도 히스토리 필터 대상에 추가
 
 ### Security
 - **API 키 `.env` 단일 관리 및 평문 저장 차단**: OpenAI·Claude·Local·사용자 프리셋 API 키를 `.env`에서만 관리하도록 변경하고 `dtok_config.json` 직렬화 시 모든 `api_key`를 제외(구버전 JSON에 남아 있던 평문 키는 실행 시 `.env`로 자동 이관 후 제거)

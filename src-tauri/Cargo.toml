@@ -1,6 +1,6 @@
 [package]
 name = "d-tok"
-version = "0.1.0"
+version = "0.2.0"
 description = "d-tok desktop roommate AI widget"
 authors = ["SweetSpread"]
 edition = "2024"

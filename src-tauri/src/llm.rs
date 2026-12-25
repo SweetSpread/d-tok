@@ -1,4 +1,4 @@
-use chrono::Local;
+use chrono::{Local, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,10 +16,10 @@ use crate::state_engine::{
 };
 use crate::storage::{
     AlarmItem, ChatMessage, MemoItem, build_compact_time_context,
-    format_context_summary_for_prompt, format_memo_for_prompt_compact,
-    format_music_library_for_prompt, is_music_related_text, load_alarms, load_conversation_context,
-    load_memo_items, load_profile, save_alarms, save_conversation_context, save_memo_items,
-    save_profile,
+    format_context_summary_for_prompt, format_duration, format_memo_for_prompt_compact,
+    format_music_library_for_prompt, get_start_time, is_music_related_text, load_alarms,
+    load_conversation_context, load_memo_items, load_profile, save_alarms,
+    save_conversation_context, save_memo_items, save_profile,
 };
 use crate::webhook::{
     PendingSessionWindow, build_candidate_event, build_webhook_detection_prompt_block,
@@ -225,6 +225,75 @@ struct RawAlarm {
     task: Option<String>,
 }
 
+const LONG_GAP_MINUTES: i64 = 20;
+
+fn parse_chat_timestamp(ts: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(ts.trim(), "%Y-%m-%d %H:%M").ok()
+}
+
+fn build_session_gap_note(
+    history: &[ChatMessage],
+    now: NaiveDateTime,
+    app_start: NaiveDateTime,
+) -> Option<String> {
+    let prior_slice = if history.last().is_some_and(|m| m.role == "user") {
+        &history[..history.len().saturating_sub(1)]
+    } else {
+        history
+    };
+
+    let app_start_min = app_start
+        .date()
+        .and_hms_opt(app_start.hour(), app_start.minute(), 0)?;
+
+    let has_valid_assistant_this_session = prior_slice.iter().rev().any(|m| {
+        if m.role != "assistant" || is_transient_error_reply(&m.role, &m.content) {
+            return false;
+        }
+        parse_chat_timestamp(&m.timestamp).is_some_and(|dt| dt >= app_start_min)
+    });
+
+    if !has_valid_assistant_this_session {
+        if let Some(prev_session_ts) = prior_slice.iter().rev().find_map(|m| {
+            let c = m.content.trim();
+            if c.is_empty() || is_transient_error_reply(&m.role, c) {
+                return None;
+            }
+            parse_chat_timestamp(&m.timestamp).filter(|dt| *dt < app_start_min)
+        }) {
+            let gap_min = (now - prev_session_ts).num_minutes().max(0);
+            if gap_min >= 180 {
+                return Some(format!(
+                    "재접속: 이전 대화 후 {} 만에 앱을 다시 켠 뒤 첫 대화. 직전 화제·작별 흐름을 그대로 잇지 말고 새로 인사하듯 응대.",
+                    format_duration(gap_min)
+                ));
+            }
+            return Some(format!(
+                "재접속: 이전 대화 후 {} 만에 앱을 다시 켠 뒤 첫 대화. 직전 작별·마무리 흐름을 그대로 잇지 말고 다시 돌아온 맥락으로 응대.",
+                format_duration(gap_min)
+            ));
+        }
+    }
+
+    let last_valid_ts = prior_slice.iter().rev().find_map(|m| {
+        let c = m.content.trim();
+        if c.is_empty() || is_transient_error_reply(&m.role, c) {
+            return None;
+        }
+        parse_chat_timestamp(&m.timestamp)
+    })?;
+
+    let gap_min = (now - last_valid_ts).num_minutes().max(0);
+    if gap_min >= LONG_GAP_MINUTES {
+        return Some(format!(
+            "공백: 직전 대화로부터 {} 경과. 직전 마무리·작별 말을 그대로 이어받지 말고 자연스럽게 응대.",
+            format_duration(gap_min)
+        ));
+    }
+
+    None
+}
+
 fn is_time_or_alarm_related(text: &str) -> bool {
     let lower = text.to_lowercase();
     const KEYWORDS: &[&str] = &[
@@ -347,9 +416,16 @@ pub async fn execute_chat_turn(
     let profile = load_profile();
     let current_nick = profile.nickname.trim();
 
+    let session_gap_note = if !is_greeting && !is_idle && alarm_task.is_none() {
+        build_session_gap_note(history, Local::now().naive_local(), get_start_time().naive_local())
+    } else {
+        None
+    };
+
     let needs_time = is_greeting
         || is_idle
         || alarm_task.is_some()
+        || session_gap_note.is_some()
         || last_user_msg.is_some_and(is_time_or_alarm_related);
     let include_seconds = last_user_msg.is_some_and(|t| t.contains('초'));
     let include_alarms = alarm_task.is_some() || last_user_msg.is_some_and(is_alarm_related);
@@ -361,6 +437,9 @@ pub async fn execute_chat_turn(
             is_greeting,
             include_alarms,
         ));
+    }
+    if let Some(gap_note) = session_gap_note {
+        context_sections.push(gap_note);
     }
     if !motivation_block.is_empty() {
         context_sections.push(motivation_block);
@@ -830,6 +909,7 @@ fn is_transient_error_reply(role: &str, content: &str) -> bool {
     c.starts_with("머리가 잠깐 멍해졌어요..")
         || c.starts_with("읍..! (오늘 할당량을")
         || c.starts_with("아 잠깐만요, 지금 서버 쪽에 과부하가")
+        || c.starts_with("응답 시간이 초과되었어요.")
         || c.starts_with("서버 연결에 실패했어요.")
         || c.starts_with("로컬 LLM 서버(localhost)")
 }
@@ -1930,5 +2010,71 @@ mod tests {
         assert!(local_turns < cloud_turns);
         assert!(local_chars < cloud_chars);
         assert_eq!((local_turns, local_chars), (16, 6_000));
+    }
+
+    #[test]
+    fn test_session_gap_note_handles_reconnect_after_failed_greeting_and_long_gap() {
+        let msg_at = |role: &str, content: &str, ts: &str| ChatMessage {
+            role: role.to_string(),
+            content: content.to_string(),
+            timestamp: ts.to_string(),
+            emotion: None,
+        };
+
+        let app_start = parse_chat_timestamp("2026-12-25 16:32").unwrap();
+        let now = parse_chat_timestamp("2026-12-25 16:32").unwrap();
+
+        // 1) 재실행 후 첫인사가 연결 오류로 실패한 뒤 사용자가 말을 건 경우
+        let reconnect_hist = vec![
+            msg_at("assistant", "즐거운 게임 시간 되시길 바라요.", "2026-12-25 15:46"),
+            msg_at(
+                "assistant",
+                "서버 연결에 실패했어요. 네트워크 상태나 설정창(⚙)의 엔드포인트를 확인해 주세요.",
+                "2026-12-25 16:32",
+            ),
+            msg_at("user", "오", "2026-12-25 16:32"),
+        ];
+        let note = build_session_gap_note(&reconnect_hist, now, app_start)
+            .expect("should emit reconnect note");
+        assert!(note.contains("재접속"), "unexpected note: {}", note);
+        assert!(note.contains("46분"), "unexpected note: {}", note);
+
+        // 2) 재실행 후 이전 유저 턴도 타임아웃으로 실패하고 다시 말 건 경우
+        let retry_hist = vec![
+            msg_at("assistant", "즐거운 게임 시간 되시길 바라요.", "2026-12-25 15:46"),
+            msg_at("user", "오", "2026-12-25 16:32"),
+            msg_at(
+                "assistant",
+                "응답 시간이 초과되었어요. 로컬 모델이 로딩 중이거나 생성이 길어졌을 수 있어요.",
+                "2026-12-25 16:33",
+            ),
+            msg_at("user", "지금 돼?", "2026-12-25 16:33"),
+        ];
+        let retry_now = parse_chat_timestamp("2026-12-25 16:33").unwrap();
+        let retry_note = build_session_gap_note(&retry_hist, retry_now, app_start)
+            .expect("should still emit reconnect note");
+        assert!(retry_note.contains("재접속"), "unexpected note: {}", retry_note);
+        assert!(retry_note.contains("47분"), "unexpected note: {}", retry_note);
+
+        // 3) 같은 세션 내 정상 대화(5분 경과) -> 아무것도 추가하지 않음 (캐싱/다이어트 유지)
+        let normal_hist = vec![
+            msg_at("user", "오", "2026-12-25 16:32"),
+            msg_at("assistant", "다시 오셨네요!", "2026-12-25 16:32"),
+            msg_at("user", "게임 끝났어", "2026-12-25 16:37"),
+        ];
+        let normal_now = parse_chat_timestamp("2026-12-25 16:37").unwrap();
+        assert!(build_session_gap_note(&normal_hist, normal_now, app_start).is_none());
+
+        // 4) 같은 세션 내 20분 이상 공백 -> 공백 노트 추가
+        let long_gap_hist = vec![
+            msg_at("user", "오", "2026-12-25 16:32"),
+            msg_at("assistant", "다시 오셨네요!", "2026-12-25 16:32"),
+            msg_at("user", "뭐해", "2026-12-25 17:07"),
+        ];
+        let long_gap_now = parse_chat_timestamp("2026-12-25 17:07").unwrap();
+        let gap_note = build_session_gap_note(&long_gap_hist, long_gap_now, app_start)
+            .expect("should emit long gap note");
+        assert!(gap_note.contains("공백"), "unexpected note: {}", gap_note);
+        assert!(gap_note.contains("35분"), "unexpected note: {}", gap_note);
     }
 }
