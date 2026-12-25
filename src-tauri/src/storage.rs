@@ -1,11 +1,42 @@
 use chrono::{DateTime, Duration, Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use crate::config::RETENTION_DAYS;
 pub use crate::config::get_emoji_dir;
+
+static APP_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn get_app_log_path() -> PathBuf {
+    get_data_dir().join("dtok_app.log")
+}
+
+pub fn append_app_log(scope: &str, message: &str) {
+    let clean = message.trim().replace(['\r', '\n'], " ");
+    if clean.is_empty() {
+        return;
+    }
+    let _guard = APP_LOG_LOCK.lock().ok();
+    let path = get_app_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > 512 * 1024 {
+            let rotated = path.with_extension("log.1");
+            let _ = fs::rename(&path, rotated);
+        }
+    }
+    let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let line = format!("[{}] [{}] {}\n", ts, scope, clean);
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
 
 pub fn get_user_home_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -826,41 +857,49 @@ pub fn apply_memory_decay() -> Vec<MemoItem> {
 }
 
 pub fn format_memo_for_prompt() -> String {
-    let items = apply_memory_decay();
-    if items.is_empty() {
-        return "아직 사용자에 대해 뚜렷하게 기억나는 게 없음. 이제 막 알아가는 사이.".to_string();
+    format_memo_for_prompt_compact(10, 500)
+        .unwrap_or_else(|| "아직 기억나는 정보 없음.".to_string())
+}
+
+pub fn format_memo_for_prompt_compact(max_items: usize, max_chars: usize) -> Option<String> {
+    let mut items = apply_memory_decay();
+    if items.is_empty() || max_items == 0 || max_chars == 0 {
+        return None;
     }
 
-    let mut clear_lines = Vec::new();
-    let mut faint_lines = Vec::new();
+    // 확실한(확인됨/고점수) 기억을 우선 배치
+    items.sort_by(|a, b| {
+        b.confirmed
+            .cmp(&a.confirmed)
+            .then_with(|| b.score.total_cmp(&a.score))
+    });
 
-    for it in &items {
+    let mut lines = Vec::new();
+    let mut used_chars = 0usize;
+
+    for it in items.iter().take(max_items) {
         let fact = it.fact.trim();
         if fact.is_empty() {
             continue;
         }
-        if it.confirmed || it.score >= 5.0 {
-            let tag = if it.confirmed { " (확인됨)" } else { "" };
-            clear_lines.push(format!("- {}{}", fact, tag));
+        let line = if !it.confirmed && it.score < 5.0 {
+            format!("- {}(흐릿)", fact)
         } else {
-            faint_lines.push(format!("- {} (가물가물함)", fact));
+            format!("- {}", fact)
+        };
+        let line_len = line.chars().count() + 1;
+        if used_chars + line_len > max_chars && !lines.is_empty() {
+            break;
         }
+        used_chars += line_len;
+        lines.push(line);
     }
 
-    let mut sections = Vec::new();
-    if !clear_lines.is_empty() {
-        sections.push(format!(
-            "[꽤 확실하게 기억나는 점]\n{}",
-            clear_lines.join("\n")
-        ));
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
     }
-    if !faint_lines.is_empty() {
-        sections.push(format!(
-            "[예전에 스치듯 들어서 가물가물한 추측]\n{}",
-            faint_lines.join("\n")
-        ));
-    }
-    sections.join("\n\n")
 }
 
 // ================= 최근 대화 흐름 요약 (롤링 컨텍스트) =================
@@ -923,10 +962,7 @@ pub fn format_context_summary_for_prompt() -> String {
     if clean.is_empty() {
         String::new()
     } else {
-        format!(
-            "[최근 대화 흐름 요약 — 현재 이어지고 있는 화제·작업·상황]\n{}\n\n",
-            clean
-        )
+        format!("[흐름]\n{}", clean)
     }
 }
 
@@ -1062,11 +1098,12 @@ fn format_track_line(t: &MusicTrackItem) -> String {
 }
 
 pub fn format_music_library_for_prompt(include_details: bool, query_hint: Option<&str>) -> String {
+    if !include_details {
+        return String::new();
+    }
+
     let Some(snap) = load_music_library() else {
-        return "[사용자 Apple Music 보관함 상태]\n\
-                - 아직 수동 동기화된 Apple Music 보관함 데이터가 없음.\n\
-                - 사용자가 본인의 즐겨찾기·플레이리스트를 물어보면, AI는 직접 Apple Music에 접근할 수 없으므로 상단 ⚙ 설정의 'Apple Music 불러오기' 버튼으로 직접 동기화해 달라고 솔직하고 편하게 안내해라.\n\n"
-            .to_string();
+        return "[Apple Music 보관함] 동기화된 데이터 없음. 즐겨찾기·플레이리스트 질문 시 ⚙ 설정의 'Apple Music 불러오기'로 동기화해 달라고 안내.".to_string();
     };
 
     let pl_summary: String = if snap.playlists.is_empty() {
@@ -1080,53 +1117,38 @@ pub fn format_music_library_for_prompt(include_details: bool, query_hint: Option
             .join(", ")
     };
 
-    if !include_details {
-        return format!(
-            "[사용자 Apple Music 보관함 스냅샷 (수동 동기화: {})]\n\
-             - 즐겨찾기 {}곡 / 플레이리스트 {}개: {}\n\
-             - 일상 잡담에서는 억지로 언급하지 말고, 사용자가 음악·즐겨찾기·플레이리스트 이야기를 꺼낼 때만 자연스럽게 참고해라.\n\n",
-            snap.synced_at,
-            snap.favorites.len(),
-            snap.playlists.len(),
-            pl_summary
-        );
-    }
-
     let hint_lower = query_hint.unwrap_or("").to_lowercase();
     let mut out = format!(
-        "[사용자 Apple Music 보관함 스냅샷 (사용자가 {}에 직접 동기화한 읽기 전용 데이터)]\n\
-         - 주의: 아래 목록에 실제로 적혀 있는 곡명·아티스트·플레이리스트명만 사실대로 말해라. 목록에 없는 곡을 사용자의 즐겨찾기나 플레이리스트에 있는 것처럼 절대 지어내지 마라.\n",
+        "[Apple Music 보관함 스냅샷({}) — 목록에 있는 곡만 사실대로 답변]",
         snap.synced_at
     );
 
     if !snap.favorites.is_empty() {
         out.push_str(&format!(
-            "\n[즐겨찾기 곡 (총 {}곡 중 최대 60곡 표시)]\n",
+            "\n즐겨찾기({}곡 중 최대 40):\n",
             snap.favorites.len()
         ));
-        for t in snap.favorites.iter().take(60) {
+        for t in snap.favorites.iter().take(40) {
             out.push_str(&format_track_line(t));
             out.push('\n');
         }
-    } else {
-        out.push_str("\n[즐겨찾기 곡]\n- 표시된 즐겨찾기 곡 없음\n");
     }
 
     if !snap.playlists.is_empty() {
         out.push_str(&format!(
-            "\n[플레이리스트 목록 (총 {}개): {}]\n",
+            "플레이리스트({}개): {}\n",
             snap.playlists.len(),
             pl_summary
         ));
 
-        let mut char_budget = 4_500usize;
+        let mut char_budget = 2_500usize;
         for pl in &snap.playlists {
             if char_budget == 0 {
                 break;
             }
             let pl_matched = !hint_lower.is_empty() && hint_lower.contains(&pl.name.to_lowercase());
-            let max_tracks = if pl_matched { 50 } else { 15 };
-            let mut section = format!("* 플레이리스트 '{}' (총 {}곡):\n", pl.name, pl.tracks.len());
+            let max_tracks = if pl_matched { 35 } else { 10 };
+            let mut section = format!("* '{}'({}곡):\n", pl.name, pl.tracks.len());
             for t in pl.tracks.iter().take(max_tracks) {
                 section.push_str("  ");
                 section.push_str(&format_track_line(t));
@@ -1145,8 +1167,7 @@ pub fn format_music_library_for_prompt(include_details: bool, query_hint: Option
         }
     }
 
-    out.push('\n');
-    out
+    out.trim_end().to_string()
 }
 
 #[cfg(test)]
@@ -1171,7 +1192,11 @@ mod music_tests {
     }
 }
 
-pub fn build_time_context() -> String {
+pub fn build_compact_time_context(
+    include_seconds: bool,
+    include_session_gap: bool,
+    include_alarms: bool,
+) -> String {
     let now = Local::now();
     let weekdays = ["월", "화", "수", "목", "금", "토", "일"];
     let weekday_idx = now
@@ -1181,59 +1206,45 @@ pub fn build_time_context() -> String {
         .unwrap_or(1)
         .saturating_sub(1);
     let weekday_str = weekdays.get(weekday_idx).unwrap_or(&"월");
-    let now_str = format!(
-        "{} ({}) {}",
+    let time_fmt = if include_seconds { "%H:%M:%S" } else { "%H:%M" };
+
+    let mut parts = vec![format!(
+        "현재: {}({}) {}",
         now.format("%Y-%m-%d"),
         weekday_str,
-        now.format("%H:%M:%S")
-    );
+        now.format(time_fmt)
+    )];
 
-    let start_time = get_start_time();
-    let uptime_min = (now.timestamp() - start_time.timestamp()).max(0) / 60;
-
-    let prev = load_session_info();
-    let prev_line = if !prev.last_shutdown.is_empty() {
-        if let Ok(last_end) = NaiveDateTime::parse_from_str(&prev.last_shutdown, "%Y-%m-%d %H:%M") {
-            if let Some(dt) = last_end.and_local_timezone(Local).single() {
-                let gap_min = ((start_time.timestamp() - dt.timestamp()) / 60).max(0);
-                let prev_uptime = format_duration(prev.last_uptime_minutes);
-                format!(
-                    "{} 종료 (직전 사용 {} / 약 {} 만에 다시 켬)",
-                    prev.last_shutdown,
-                    prev_uptime,
-                    format_duration(gap_min)
-                )
-            } else {
-                format!("{} 종료", prev.last_shutdown)
+    if include_session_gap {
+        let start_time = get_start_time();
+        let prev = load_session_info();
+        if !prev.last_shutdown.is_empty() {
+            if let Ok(last_end) =
+                NaiveDateTime::parse_from_str(&prev.last_shutdown, "%Y-%m-%d %H:%M")
+            {
+                if let Some(dt) = last_end.and_local_timezone(Local).single() {
+                    let gap_min = ((start_time.timestamp() - dt.timestamp()) / 60).max(0);
+                    parts.push(format!("경과: 직전 종료 후 {}", format_duration(gap_min)));
+                }
             }
-        } else {
-            format!("{} 종료", prev.last_shutdown)
         }
-    } else {
-        "직전 종료 기록 없음 (첫 실행)".to_string()
-    };
+    }
 
-    let alarms = load_alarms();
-    let alarm_lines = if !alarms.is_empty() {
-        alarms
-            .iter()
-            .map(|a| format!("  * {} - {}", a.time, a.task))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        "  * 예정된 알람 없음".to_string()
-    };
+    if include_alarms {
+        let alarms = load_alarms();
+        if !alarms.is_empty() {
+            let list = alarms
+                .iter()
+                .map(|a| format!("{} {}", a.time, a.task))
+                .collect::<Vec<_>>()
+                .join(", ");
+            parts.push(format!("알람: {}", list));
+        }
+    }
 
-    format!(
-        "[현재 시간 및 컴퓨터 사용 리듬]\n\
-         - 현재 시각: {}\n\
-         - 이번에 켠 지: {} 경과\n\
-         - 직전 종료 기록: {}\n\n\
-         [참고용 백그라운드 알람 예약 (시간이 되면 시스템이 별도로 알려주므로 평소 대화에선 언급 금지)]\n\
-         {}",
-        now_str,
-        format_duration(uptime_min),
-        prev_line,
-        alarm_lines
-    )
+    parts.join(" | ")
+}
+
+pub fn build_time_context() -> String {
+    build_compact_time_context(false, true, true)
 }

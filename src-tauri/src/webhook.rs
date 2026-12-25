@@ -492,7 +492,11 @@ async fn send_webhook_postgres_direct(
     let inserted_id =
         crate::db::insert_threads_inbox(db_url, None, vis, cat, summary, source_ref, meta)
             .await
-            .map_err(|e| format!("전송 실패: {}", e))?;
+            .map_err(|e| {
+                let msg = format!("전송 실패: {}", e);
+                crate::storage::append_app_log("WEBHOOK", &msg);
+                msg
+            })?;
 
     match inserted_id {
         Some(id) => Ok(WebhookSendResult {

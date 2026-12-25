@@ -10,7 +10,7 @@ use crate::config::{get_dtok_database_url, mask_database_url};
 use crate::state_engine::InternalState;
 use crate::storage::{
     AlarmItem, ChatMessage, ConversationContext, LoraContextMessage, LoraSample, MemoItem,
-    MusicLibrarySnapshot, SessionInfo, UserProfile,
+    MusicLibrarySnapshot, SessionInfo, UserProfile, append_app_log,
 };
 
 /// Dedicated lightweight Tokio runtime for PostgreSQL pools so both sync (`storage.rs`)
@@ -37,17 +37,50 @@ pub struct MigrationSummary {
     pub message: String,
 }
 
+fn format_panic_payload(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "알 수 없는 패닉".to_string()
+    }
+}
+
+fn format_join_error(err: tokio::task::JoinError) -> String {
+    if err.is_panic() {
+        format!(
+            "PostgreSQL 작업 중 패닉 발생: {}",
+            format_panic_payload(err.into_panic())
+        )
+    } else {
+        format!("PostgreSQL 작업이 중단되었습니다: {}", err)
+    }
+}
+
 pub fn run_db_sync<F, T>(fut: F) -> Result<T, String>
 where
     F: Future<Output = Result<T, String>> + Send + 'static,
     T: Send + 'static,
 {
     let (tx, rx) = std::sync::mpsc::channel();
+    let handle = DB_RT.spawn(fut);
     DB_RT.spawn(async move {
-        let _ = tx.send(fut.await);
+        let res = match handle.await {
+            Ok(inner) => inner,
+            Err(join_err) => {
+                let msg = format_join_error(join_err);
+                append_app_log("DB", &msg);
+                Err(msg)
+            }
+        };
+        let _ = tx.send(res);
     });
-    rx.recv_timeout(Duration::from_secs(15))
-        .map_err(|_| "PostgreSQL 작업 응답 시간이 초과되었습니다.".to_string())?
+    rx.recv_timeout(Duration::from_secs(15)).map_err(|_| {
+        let msg = "PostgreSQL 작업 응답 시간이 초과되었습니다.".to_string();
+        append_app_log("DB", &msg);
+        msg
+    })?
 }
 
 pub async fn run_db_async<F, T>(fut: F) -> Result<T, String>
@@ -55,12 +88,14 @@ where
     F: Future<Output = Result<T, String>> + Send + 'static,
     T: Send + 'static,
 {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    DB_RT.spawn(async move {
-        let _ = tx.send(fut.await);
-    });
-    rx.await
-        .map_err(|_| "PostgreSQL 작업 런타임 응답 채널이 닫혔습니다.".to_string())?
+    match DB_RT.spawn(fut).await {
+        Ok(res) => res,
+        Err(join_err) => {
+            let msg = format_join_error(join_err);
+            append_app_log("DB", &msg);
+            Err(msg)
+        }
+    }
 }
 
 pub fn reset_app_pool() {
@@ -94,7 +129,11 @@ async fn connect_pool_raw(
         .acquire_timeout(Duration::from_secs(timeout_secs))
         .connect(&clean)
         .await
-        .map_err(|e| format!("PostgreSQL 연결 실패 ({}): {}", masked, e))
+        .map_err(|e| {
+            let msg = format!("PostgreSQL 연결 실패 ({}): {}", masked, e);
+            append_app_log("DB", &msg);
+            msg
+        })
 }
 
 async fn ensure_dtok_schema(pool: &PgPool) -> Result<(), String> {
@@ -230,7 +269,7 @@ pub async fn insert_threads_inbox(
     abstract_summary: String,
     source_ref: String,
     metadata: serde_json::Value,
-) -> Result<Option<i64>, String> {
+) -> Result<Option<String>, String> {
     run_db_async(async move {
         let pool = connect_pool_raw(&db_url, 2, 10).await?;
         let meta_obj = if metadata.is_object() {
@@ -262,7 +301,7 @@ pub async fn insert_threads_inbox(
                 'pending'
             )
             ON CONFLICT (source_ref) DO NOTHING
-            RETURNING id
+            RETURNING id::text
             "#,
         )
         .bind(project)
@@ -273,10 +312,24 @@ pub async fn insert_threads_inbox(
         .bind(sqlx::types::Json(meta_obj))
         .fetch_optional(&pool)
         .await
-        .map_err(|e| format!("threads_inbox DB 저장 실패: {}", e))?;
+        .map_err(|e| {
+            let msg = format!("threads_inbox DB 저장 실패: {}", e);
+            append_app_log("DB", &msg);
+            msg
+        })?;
 
         pool.close().await;
-        Ok(row.map(|r| r.get::<i64, _>("id")))
+        match row {
+            Some(r) => {
+                let id_text = r.try_get::<String, _>(0).map_err(|e| {
+                    let msg = format!("threads_inbox 반환 id 읽기 실패: {}", e);
+                    append_app_log("DB", &msg);
+                    msg
+                })?;
+                Ok(Some(id_text))
+            }
+            None => Ok(None),
+        }
     })
     .await
 }
@@ -800,4 +853,38 @@ pub async fn migrate_json_to_postgres(
         })
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_run_db_sync_reports_panic_payload() {
+        let res: Result<(), String> = run_db_sync(async {
+            panic!("boom: simulated db panic");
+        });
+        let err = res.unwrap_err();
+        assert!(err.contains("패닉"), "unexpected err: {}", err);
+        assert!(
+            err.contains("boom: simulated db panic"),
+            "unexpected err: {}",
+            err
+        );
+    }
+
+    #[tokio::test]
+    async fn test_run_db_async_reports_panic_payload() {
+        let res: Result<(), String> = run_db_async(async {
+            panic!("boom: simulated async db panic");
+        })
+        .await;
+        let err = res.unwrap_err();
+        assert!(err.contains("패닉"), "unexpected err: {}", err);
+        assert!(
+            err.contains("boom: simulated async db panic"),
+            "unexpected err: {}",
+            err
+        );
+    }
 }

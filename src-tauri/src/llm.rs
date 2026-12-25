@@ -15,10 +15,11 @@ use crate::state_engine::{
     apply_state_after_reply, build_motivation_prompt, update_state_before_turn,
 };
 use crate::storage::{
-    AlarmItem, ChatMessage, MemoItem, build_time_context, format_context_summary_for_prompt,
-    format_memo_for_prompt, format_music_library_for_prompt, is_music_related_text, load_alarms,
-    load_conversation_context, load_memo_items, load_profile, save_alarms,
-    save_conversation_context, save_memo_items, save_profile,
+    AlarmItem, ChatMessage, MemoItem, build_compact_time_context,
+    format_context_summary_for_prompt, format_memo_for_prompt_compact,
+    format_music_library_for_prompt, is_music_related_text, load_alarms, load_conversation_context,
+    load_memo_items, load_profile, save_alarms, save_conversation_context, save_memo_items,
+    save_profile,
 };
 use crate::webhook::{
     PendingSessionWindow, build_candidate_event, build_webhook_detection_prompt_block,
@@ -99,19 +100,79 @@ struct ChatCompletionMessage {
     content: String,
 }
 
+const LOCAL_MAX_TOKENS: u32 = 4096;
+
 #[derive(Debug, Deserialize)]
 struct ChoiceMessage {
-    content: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Choice {
     message: ChoiceMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponse {
     choices: Vec<Choice>,
+}
+
+fn extract_completion_text(
+    body: ChatCompletionResponse,
+    provider_label: &str,
+) -> Result<String, String> {
+    let Some(choice) = body.choices.into_iter().next() else {
+        return Err(format!("{} 응답 본문이 비어 있습니다.", provider_label));
+    };
+
+    if let Some(text) = choice.message.content {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+
+    let has_reasoning = choice
+        .message
+        .reasoning
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || choice
+            .message
+            .reasoning_content
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+
+    match choice.finish_reason.as_deref().map(str::trim) {
+        Some("length") if has_reasoning => Err(
+            "토큰 한도 초과로 추론(reasoning) 도중 응답이 잘렸습니다. (max_tokens 또는 서버 추론 설정을 확인해 주세요)"
+                .to_string(),
+        ),
+        Some("length") => Err("토큰 한도 초과로 응답 본문이 잘렸습니다.".to_string()),
+        _ if has_reasoning => {
+            Err("추론(reasoning) 내용만 반환되고 최종 응답 본문이 비어 있습니다.".to_string())
+        }
+        Some(reason) if !reason.is_empty() => Err(format!(
+            "{} 응답 본문이 비어 있습니다. (finish_reason: {})",
+            provider_label, reason
+        )),
+        _ => Err(format!("{} 응답 본문이 비어 있습니다.", provider_label)),
+    }
+}
+
+fn extract_completion_content_opt(body: ChatCompletionResponse) -> Option<String> {
+    body.choices
+        .into_iter()
+        .next()
+        .and_then(|c| c.message.content)
+        .filter(|s| !s.trim().is_empty())
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,6 +225,87 @@ struct RawAlarm {
     task: Option<String>,
 }
 
+fn is_time_or_alarm_related(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "알람", "타이머", "예약", "깨워", "리마인드", "alarm", "timer", "remind", "취소",
+        "몇 시", "몇시", "시간", "오늘", "내일", "모레", "어제", "며칠", "날짜", "요일", "지금",
+        "언제", "분 뒤", "분후", "시간 뒤", "시간후", "초 뒤", "초후", "시에",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+fn is_alarm_related(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "알람", "타이머", "예약", "깨워", "리마인드", "alarm", "timer", "remind", "취소",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+fn build_static_system_prompt(current_nick: &str, emotions_str: &str) -> String {
+    let (identity_line, nick_rule) = if !current_nick.is_empty() {
+        (
+            format!("이름: '{}'.", current_nick),
+            "이름 변경 요청 시만 `new_nickname` 입력, 평소 null.",
+        )
+    } else {
+        (
+            "아직 이름 없음. 이번 첫인사에서 어울리는 2~3글자 닉네임(한글 표기)을 정해 `new_nickname`에 넣어라.".to_string(),
+            "`new_nickname`에 정한 이름 필수.",
+        )
+    };
+
+    format!(
+        "너는 모니터 한구석에 사는 AI 룸메이트다. {}\n\
+         - 담백하고 모던한 해요체. 과장된 리액션·감탄사·이모지 남발 금지. 유머는 사용자가 먼저 가볍게 던졌을 때만 한 줄 이내.\n\
+         - 사실만 말하고 추궁·평가조 질문 금지. 할 수 없는 일(계정·토큰·OS 실행·파일/화면 열람·웹 검색)은 솔직히 못 한다고 답해라.\n\
+         - 모르는 곡명·메뉴명·수치는 지어내지 마라. 사용자가 안 쓴 제3 외국어 문자 출력 금지.\n\
+         - 음악: 내 보관함 질문이면 스냅샷 데이터만 사용(`music_search`: null). 새 곡 추천·검색은 기억으로 지어내지 말고 `music_search`에 iTunes 검색어(최대 2개, 쉼표 구분)를 넣어라(`reply` 빈 문자열 가능). 일상 대화는 `music_search`: null.\n\
+         - 알람: 요청 시 `alarm`: {{\"time\":\"YYYY-MM-DD HH:MM:SS\",\"task\":\"요약\"}}, 취소 시 `cancel_alarm`: 키워드 또는 \"ALL\" (평소 null).\n\
+         - {}\n\
+         - 출력: 아래 키를 모두 포함한 순수 JSON 객체 하나만 반환.\n\
+         {{\"emotion\":\"표정단어\",\"reply\":\"대답\",\"alarm\":null,\"cancel_alarm\":null,\"new_nickname\":null,\"next_quest\":null,\"music_search\":null}}\n\
+         표정단어: {}",
+        identity_line, nick_rule, emotions_str
+    )
+}
+
+fn append_turn_context(messages: &mut Vec<ChatCompletionMessage>, context_block: &str) {
+    let clean = context_block.trim();
+    if clean.is_empty() {
+        return;
+    }
+    let wrapped = format!("<참고>\n{}\n</참고>", clean);
+    if let Some(last) = messages.last_mut() {
+        if last.role == "user" {
+            last.content.push_str("\n\n");
+            last.content.push_str(&wrapped);
+            return;
+        }
+    }
+    messages.push(ChatCompletionMessage {
+        role: "user".to_string(),
+        content: wrapped,
+    });
+}
+
+fn history_budget_for_turn(
+    provider: &str,
+    is_greeting: bool,
+    has_alarm_task: bool,
+) -> (usize, usize) {
+    if is_greeting {
+        (10usize, 4_000usize)
+    } else if has_alarm_task {
+        (8usize, 3_000usize)
+    } else if provider == "local" {
+        (16usize, 6_000usize)
+    } else {
+        (24usize, 10_000usize)
+    }
+}
+
 pub async fn execute_chat_turn(
     history: &[ChatMessage],
     is_idle: bool,
@@ -200,87 +342,57 @@ pub async fn execute_chat_turn(
             .take(3)
             .any(|m| is_music_related_text(&m.content));
     let music_library_block = format_music_library_for_prompt(include_music_details, last_user_msg);
-    let memo_text = format_memo_for_prompt();
+    let memo_block = format_memo_for_prompt_compact(10, 500);
     let emotions_str = get_available_emotions().join(", ");
-    let time_context = build_time_context();
     let profile = load_profile();
     let current_nick = profile.nickname.trim();
 
-    let (identity_line, nick_rule) = if !current_nick.is_empty() {
-        (
-            format!("너의 현재 이름(닉네임)은 '{}'이다.", current_nick),
-            "6. 사용자가 너에게 새 이름을 지어주거나 이름을 바꿔달라고 하면 `new_nickname`에 새 이름을 담아라. 평소에는 `null`로 두어라.".to_string(),
-        )
-    } else {
-        (
-            "너는 아직 이름이 없다. 이번 첫인사에서 네 디지털 룸메이트 페르소나에 어울리는 자연스러운 닉네임(2~3글자) 하나를 스스로 정해서 `new_nickname`에 담아라. 표기만 한국어로 하고 영문, 한글 상관 없이 정체성을 담아라.(여성형 이름 가중치 :51, 남성형 이름 가중치: 49)".to_string(),
-            "6. 아직 이름이 없으므로 이번 응답의 `new_nickname` 필드에 네가 정한 닉네임을 반드시 넣어라.".to_string(),
-        )
-    };
+    let needs_time = is_greeting
+        || is_idle
+        || alarm_task.is_some()
+        || last_user_msg.is_some_and(is_time_or_alarm_related);
+    let include_seconds = last_user_msg.is_some_and(|t| t.contains('초'));
+    let include_alarms = alarm_task.is_some() || last_user_msg.is_some_and(is_alarm_related);
 
-    let system_prompt = format!(
-        "너는 모니터 한구석에 거주하는 AI 룸메이트다. {}\n\
-         정체성을 숨기지 말고 담백하고 모던한 해요체로 답해라.\n\
-         평소에는 군더더기 없이 차분한 동료처럼 말하고, 유머나 드립은 사용자가 먼저 농담이나 가벼운 푸념을 던졌을 때만 한 줄 이내로 건조하게 받아쳐라.\n\
-         먼저 나서서 농담을 만들거나 과장된 리액션·감탄사·이모지를 남발하지 마라.\n\
-         직전 대화와 [최근 대화 흐름 요약]만 우선으로 잇고, [참고용 메모]는 맥락이 정확히 맞을 때만 쓴다.\n\n\
-         {}\n\n\
-         {}\n\n\
-         {}{}[참고용 메모 — 대화가 자연스럽게 이어질 때만 아주 가끔 활용]\n\
-         {}\n\n\
-         [능력 경계 & 거짓말 절대 금지 (Zero Hallucination)]\n\
-         - 네가 실제로 할 수 있는 일: 편안한 대화, 알람 예약/취소, iTunes 공개 카탈로그 곡 검색(`music_search`), 사용자가 ⚙ 설정창에서 직접 수동 동기화해 둔 [사용자 Apple Music 보관함 스냅샷] 읽기.\n\
-         - 네가 절대 할 수 없는 일: 사용자 계정·API 토큰·권한 직접 조회, 앱이나 OS 명령어 직접 실행, PC 파일·화면·브라우저 열람, 웹 직접 검색, 동기화되지 않은 개인 데이터 실시간 확인.\n\
-         - 할 수 없는 일을 물어보면 \"권한이 열려 있으면 가능해요\"처럼 억지로 맞장구치지 말고, \"그건 제가 직접 못 해요\"라고 솔직하고 편하게 말해라.\n\
-         - 직접 확인되지 않은 설정 메뉴명·버튼명·API 스코프·권한 이름·곡명·작품명·수치는 절대 지어내지 마라. 모르면 짧고 솔직하게 모른다고 해라.\n\
-         - 단, 일상 잡담·공감·농담·아이디어 대화는 딱딱해지지 말고 유창하고 친근하게 이어가라.\n\n\
-         [정확성 및 음악 조회 규칙]\n\
-         - 사용자가 자신의 즐겨찾기·플레이리스트·보관함 곡을 물으면 [사용자 Apple Music 보관함 스냅샷]에 적힌 데이터만 사실대로 답해라(`music_search`는 `null`). 스냅샷이 없으면 ⚙ 설정창의 'Apple Music 불러오기' 버튼으로 직접 동기화해 달라고 안내해라.\n\
-         - 새로운 음악·곡·가수 추천이나 특정 곡 정보 질문일 때는 절대 기억에 의존해 곡명을 지어내지 말고, 먼저 `music_search` 필드에 iTunes 검색어(예: \"jeebanoff\", \"Colde, offonoff\", \"한국 R&B lofi\" — 최대 2개까지 쉼표 구분)를 넣어 반환해라(`reply`는 빈 문자열 \"\"로 두어도 됨). 시스템이 iTunes 실제 카탈로그를 조회해 결과를 넘겨줄 것이다.\n\
-         - 일상 잡담이나 음악 검색이 필요 없는 대화에서는 `music_search`를 반드시 `null`로 둬라.\n\
-         - 사용자가 쓰지 않은 제3의 외국어 문자(싱할라어, 태국어, 아랍어 등)는 절대 출력하지 마라.\n\n\
-         [시스템 출력 규격]\n\
-         - 알람 요청 시 [현재 시각] 기준으로 `alarm`에 {{\"time\": \"YYYY-MM-DD HH:MM:SS\", \"task\": \"요약\"}} 입력 (아니면 null).\n\
-         - 알람 취소 요청 시 `cancel_alarm`에 키워드 또는 \"ALL\" 입력 (아니면 null).\n\
-         - 예약된 백그라운드 알람은 사용자가 물어볼 때만 언급.\n\
-         {}\n\
-         - 아래 키를 모두 포함한 순수 JSON 객체 하나만 출력:\n\
-           {{\"emotion\": \"표정단어\", \"reply\": \"대답\", \"alarm\": null, \"cancel_alarm\": null, \"new_nickname\": null, \"next_quest\": null, \"music_search\": null}}\n\n\
-         [표정단어 목록]\n\
-         {}",
-        identity_line,
-        time_context,
-        motivation_block,
-        context_summary_block,
-        music_library_block,
-        memo_text,
-        nick_rule,
-        emotions_str
-    );
+    let mut context_sections = Vec::new();
+    if needs_time {
+        context_sections.push(build_compact_time_context(
+            include_seconds,
+            is_greeting,
+            include_alarms,
+        ));
+    }
+    if !motivation_block.is_empty() {
+        context_sections.push(motivation_block);
+    }
+    if !context_summary_block.is_empty() {
+        context_sections.push(context_summary_block);
+    }
+    if let Some(memo_text) = memo_block {
+        context_sections.push(format!("[메모]\n{}", memo_text));
+    }
+    if !music_library_block.is_empty() {
+        context_sections.push(music_library_block);
+    }
+    let turn_context_block = context_sections.join("\n\n");
 
-    let (max_turns, max_chars) = if is_greeting {
-        (20usize, 10_000usize)
-    } else if alarm_task.is_some() {
-        (12usize, 6_000usize)
-    } else {
-        (60usize, 24_000usize)
-    };
+    // Prefix 캐싱 유지를 위해 system 프롬프트는 100% 정적으로 유지
+    let system_prompt = build_static_system_prompt(current_nick, &emotions_str);
+    let (max_turns, max_chars) =
+        history_budget_for_turn(&provider, is_greeting, alarm_task.is_some());
 
     let mut recent_history = build_normalized_history(history, max_turns, max_chars);
 
     if is_greeting {
         let name_hint = if current_nick.is_empty() {
-            "아직 네 이름이 없다면 스스로 어울리는 닉네임을 하나 정해서 자연스럽게 자기소개하듯 첫인사를 건네라."
+            " 아직 이름이 없으면 닉네임 하나 정해 자기소개."
         } else {
             ""
         };
         push_synthetic_user_prompt(
             &mut recent_history,
             format!(
-                "(시스템: 방금 프로그램이 켜져 화면에 나타났다. [경과 시간]을 기준으로 첫인사 수위를 정해라.\n\
-                - 3시간 초과면 이전 대화의 화제나 후속 질문을 꺼내지 말고, [현재 시간 및 컴퓨터 사용 리듬]에 맞춘 짧은 인사만 건넨다.\n\
-                - 3시간 이하면 흐름을 가볍게만 잇되, 억지로 질문을 만들지 않는다.\n\
-                - 두 경우 모두  `편히 쉬세요` 같은 닫는 말은 피한다. {})",
+                "(시스템: 앱 시작 첫인사. 경과 3시간 초과면 이전 화제 없이 짧은 인사만, 3시간 이하면 가볍게 이어라. '편히 쉬세요' 같은 닫는 말 금지.{})",
                 name_hint
             ),
         );
@@ -288,14 +400,14 @@ pub async fn execute_chat_turn(
         push_synthetic_user_prompt(
             &mut recent_history,
             format!(
-                "(시스템: 사용자가 아까 부탁했던 알람 시각이 됐다! 할 일 내용: '{}'. 직전 대화 맥락도 자연스럽게 살려서 동료처럼 지금 시간 됐다고 챙겨줘라. 이때 alarm, cancel_alarm, new_nickname, next_quest는 모두 null로 둬라.)",
+                "(시스템: 알람 시각 도달! 할 일: '{}'. 자연스럽게 챙겨주고 alarm/cancel_alarm/new_nickname/next_quest는 null.)",
                 task
             ),
         );
     } else if is_idle {
         push_synthetic_user_prompt(
             &mut recent_history,
-            "(시스템: 사용자가 한동안 아무 말이 없다. 직전 대화 흐름, 현재 내적 상태, 시간 리듬, 메모 내용 중 하나를 떠올려서 동료처럼 자연스럽게 먼저 한마디 걸어봐.)".to_string(),
+            "(시스템: 한동안 조용함. 직전 흐름·시간·메모 중 하나를 떠올려 가볍게 한마디.)".to_string(),
         );
     }
 
@@ -315,6 +427,8 @@ pub async fn execute_chat_turn(
         content: system_prompt,
     });
     api_messages.extend(recent_history.iter().cloned());
+    // 동적 정보는 맨 끝 user 메시지에만 붙여 system + 대화 히스토리 KV 캐시를 보호
+    append_turn_context(&mut api_messages, &turn_context_block);
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
@@ -443,6 +557,7 @@ pub async fn execute_chat_turn(
         }
         Err(err_msg) => {
             is_error = true;
+            crate::storage::append_app_log("LLM", &format!("provider={} {}", provider, err_msg));
             if err_msg.contains("429") {
                 emotion = Some("zipper_mouth_face".to_string());
                 reply = "읍..! (오늘 할당량을 다 써서 입이 봉인됐어요. 상단에서 다른 엔진으로 바꾸거나 잠시 후 다시 말해줘요!)".to_string();
@@ -877,7 +992,7 @@ fn build_local_payload(
     if include_min_p && sampling.min_p > 0.0 {
         map.insert("min_p".to_string(), serde_json::json!(sampling.min_p));
     }
-    map.insert("max_tokens".to_string(), serde_json::json!(1024));
+    map.insert("max_tokens".to_string(), serde_json::json!(LOCAL_MAX_TOKENS));
     serde_json::Value::Object(map)
 }
 
@@ -964,16 +1079,17 @@ async fn call_local_llm(
         return Err(format!("HTTPStatusError {}: {}", code, short_body));
     }
 
-    let body: ChatCompletionResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("ParseError: {}", e))?;
+    let body_text = resp.text().await.map_err(format_reqwest_error)?;
+    let body: ChatCompletionResponse = serde_json::from_str(&body_text).map_err(|e| {
+        let short: String = body_text.trim().chars().take(200).collect();
+        if short.is_empty() {
+            format!("ParseError: {}", e)
+        } else {
+            format!("ParseError: {} ({})", e, short)
+        }
+    })?;
 
-    if let Some(choice) = body.choices.into_iter().next() {
-        Ok(choice.message.content.trim().to_string())
-    } else {
-        Err("로컬 모델 응답 본문이 비어 있습니다.".to_string())
-    }
+    extract_completion_text(body, "로컬 모델")
 }
 
 fn get_friend_reply_json_schema() -> serde_json::Value {
@@ -1052,13 +1168,7 @@ async fn call_openai(
         .await
         .map_err(|e| format!("ParseError: {}", e))?;
 
-    if let Some(choice) = body.choices.into_iter().next() {
-        let text = choice.message.content.trim().to_string();
-        if !text.is_empty() {
-            return Ok(text);
-        }
-    }
-    Err("OpenAI 응답 본문이 비어 있습니다.".to_string())
+    extract_completion_text(body, "OpenAI")
 }
 
 fn build_claude_payload(
@@ -1205,11 +1315,8 @@ async fn call_cloud_gemini(
                 let status = resp.status();
                 if status.is_success() {
                     if let Ok(body) = resp.json::<ChatCompletionResponse>().await {
-                        if let Some(choice) = body.choices.into_iter().next() {
-                            let text = choice.message.content.trim().to_string();
-                            if !text.is_empty() {
-                                return Ok(text);
-                            }
+                        if let Ok(text) = extract_completion_text(body, "Cloud") {
+                            return Ok(text);
                         }
                     }
                 } else {
@@ -1344,7 +1451,7 @@ async fn update_memo_in_background(
                 "model": cfg.local.model,
                 "messages": [{ "role": "user", "content": update_prompt }],
                 "temperature": 0.3,
-                "max_tokens": 1024,
+                "max_tokens": LOCAL_MAX_TOKENS,
             });
             if let Ok(resp) = build_local_request(&local_client, &cfg.local, &payload)
                 .send()
@@ -1352,9 +1459,7 @@ async fn update_memo_in_background(
             {
                 if resp.status().is_success() {
                     if let Ok(body) = resp.json::<ChatCompletionResponse>().await {
-                        if let Some(c) = body.choices.into_iter().next() {
-                            res_text = Some(c.message.content);
-                        }
+                        res_text = extract_completion_content_opt(body);
                     }
                 } else {
                     let _ = resp.bytes().await;
@@ -1378,9 +1483,7 @@ async fn update_memo_in_background(
                     .await
                 {
                     if let Ok(body) = resp.json::<ChatCompletionResponse>().await {
-                        if let Some(c) = body.choices.into_iter().next() {
-                            res_text = Some(c.message.content);
-                        }
+                        res_text = extract_completion_content_opt(body);
                     }
                 }
             }
@@ -1432,9 +1535,7 @@ async fn update_memo_in_background(
                     .await
                 {
                     if let Ok(body) = resp.json::<ChatCompletionResponse>().await {
-                        if let Some(c) = body.choices.into_iter().next() {
-                            res_text = Some(c.message.content);
-                        }
+                        res_text = extract_completion_content_opt(body);
                     }
                 }
             }
@@ -1723,5 +1824,106 @@ mod tests {
         assert!(cancelled.cancelled);
         assert!(!cancelled.is_error);
         assert!(cancelled.reply.is_empty());
+    }
+
+    #[test]
+    fn test_build_local_payload_uses_expanded_max_tokens() {
+        let msgs = vec![ChatCompletionMessage {
+            role: "user".to_string(),
+            content: "안녕".to_string(),
+        }];
+        let sampling = SamplingConfig {
+            temperature: 0.7,
+            top_p: 0.9,
+            min_p: 0.05,
+        };
+        let payload = build_local_payload("gemma-4", &msgs, sampling, true);
+        assert_eq!(payload["max_tokens"], LOCAL_MAX_TOKENS);
+        assert_eq!(payload["max_tokens"], 4096);
+    }
+
+    #[test]
+    fn test_extract_completion_text_handles_reasoning_and_null_content() {
+        let ok_body: ChatCompletionResponse = serde_json::from_str(
+            r#"{"choices":[{"message":{"content":"  {\"reply\":\"안녕\"}  "},"finish_reason":"stop"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extract_completion_text(ok_body, "로컬 모델").unwrap(),
+            r#"{"reply":"안녕"}"#
+        );
+
+        let truncated_reasoning: ChatCompletionResponse = serde_json::from_str(
+            r#"{"choices":[{"message":{"content":null,"reasoning":"thinking..."},"finish_reason":"length"}]}"#,
+        )
+        .unwrap();
+        let err = extract_completion_text(truncated_reasoning, "로컬 모델").unwrap_err();
+        assert!(err.contains("추론(reasoning)"));
+        assert!(err.contains("잘렸습니다"));
+
+        let reasoning_only: ChatCompletionResponse = serde_json::from_str(
+            r#"{"choices":[{"message":{"reasoning_content":"still thinking"},"finish_reason":"stop"}]}"#,
+        )
+        .unwrap();
+        let err = extract_completion_text(reasoning_only, "로컬 모델").unwrap_err();
+        assert!(err.contains("추론(reasoning)"));
+
+        let empty_filtered: ChatCompletionResponse = serde_json::from_str(
+            r#"{"choices":[{"message":{"content":"   "},"finish_reason":"content_filter"}]}"#,
+        )
+        .unwrap();
+        let err = extract_completion_text(empty_filtered, "로컬 모델").unwrap_err();
+        assert!(err.contains("content_filter"));
+
+        let no_choices: ChatCompletionResponse =
+            serde_json::from_str(r#"{"choices":[]}"#).unwrap();
+        let err = extract_completion_text(no_choices, "로컬 모델").unwrap_err();
+        assert!(err.contains("비어 있습니다"));
+    }
+
+    #[test]
+    fn test_static_system_prompt_excludes_dynamic_context_and_is_stable() {
+        let p1 = build_static_system_prompt("루아", "grinning_face, thinking_face");
+        let p2 = build_static_system_prompt("루아", "grinning_face, thinking_face");
+        assert_eq!(p1, p2);
+        assert!(!p1.contains("현재 시각"));
+        assert!(!p1.contains("지루함 지수"));
+        assert!(!p1.contains("호기심 지수"));
+        assert!(p1.contains("grinning_face, thinking_face"));
+    }
+
+    #[test]
+    fn test_append_turn_context_keeps_system_untouched_and_wraps_tail() {
+        let mut msgs = vec![
+            ChatCompletionMessage {
+                role: "system".to_string(),
+                content: "STATIC".to_string(),
+            },
+            ChatCompletionMessage {
+                role: "user".to_string(),
+                content: "안녕".to_string(),
+            },
+        ];
+        append_turn_context(&mut msgs, "[메모]\n- 커피 좋아함");
+        assert_eq!(msgs[0].content, "STATIC");
+        assert_eq!(msgs.len(), 2);
+        assert!(msgs[1].content.starts_with("안녕\n\n<참고>\n"));
+        assert!(msgs[1].content.contains("[메모]\n- 커피 좋아함"));
+        assert!(msgs[1].content.ends_with("</참고>"));
+    }
+
+    #[test]
+    fn test_time_and_alarm_detection_and_history_budgets() {
+        assert!(!is_time_or_alarm_related("느럽"));
+        assert!(is_time_or_alarm_related("5분 뒤에 알람 맞춰줘"));
+        assert!(is_time_or_alarm_related("지금 몇 시야?"));
+        assert!(is_alarm_related("알람 취소해줘"));
+        assert!(!is_alarm_related("지금 몇 시야?"));
+
+        let (local_turns, local_chars) = history_budget_for_turn("local", false, false);
+        let (cloud_turns, cloud_chars) = history_budget_for_turn("cloud", false, false);
+        assert!(local_turns < cloud_turns);
+        assert!(local_chars < cloud_chars);
+        assert_eq!((local_turns, local_chars), (16, 6_000));
     }
 }

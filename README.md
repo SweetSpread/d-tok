@@ -17,7 +17,7 @@ Tauri v2(Rust)와 순수 HTML/CSS/JS로 제작되었습니다.
   - 설정창에서 배경·기본 글자·내 말풍선/폰트·AI 말풍선/폰트 색상을 각각 지정해 사용자 테마 생성·수정·삭제 및 실시간 미리보기 지원
 - **멀티 LLM 지원**: Google Gemini, OpenAI(ChatGPT), Anthropic Claude, Local LLM(MLX, Ollama, LM Studio, llama.cpp, 사용자 커스텀 프리셋) · 응답 대기 말풍선(경과 초 표시), `[중단]` 버튼 및 대기 중 엔진 전환 시 이전 요청 자동 취소 지원
 - **실시간 추론 파라미터 조절**: 설정창(`⚙`)에서 `Temperature`, `Top-P`, `Min-P (Local)` 수정 시 즉시 반영 (Anthropic Claude는 샘플링 파라미터 미전송 · 모델 기본값 사용)
-- **맥락 유지 & 기억 관리**: 대화 히스토리 정규화, 롤링 대화 흐름 요약, 장기 메모 감쇄 관리, 백그라운드 알람
+- **맥락 유지 & 기억 관리**: 정적 시스템 프롬프트(KV 캐싱 유지)와 조건부 컨텍스트 주입(시간·알람·음악), 대화 히스토리 정규화, 롤링 대화 흐름 요약, 장기 메모 감쇄 관리, 백그라운드 알람
 - **음악 연동**:
   - iTunes Search API 온디맨드 곡 검색
   - Apple Music 즐겨찾기·플레이리스트 **사용자 수동 동기화** (macOS 전용 · 읽기 전용 로컬 스냅샷, AI 직접 실행 없음)
@@ -87,7 +87,7 @@ cargo tauri build
 
 - 앱 상단 `⚙` 설정창에서 화면 테마, 데이터 저장소(JSON / PostgreSQL), 백업 폴더, 외부 연동(HTTP / PostgreSQL Direct), 활성 엔진, API 키, 모델, 샘플링 파라미터를 바로 설정할 수 있습니다.
 - API 키 및 PostgreSQL 접속 문자열(`DTOK_DATABASE_URL`, `WEBHOOK_DATABASE_URL`)은 로컬 `.env` 파일에만 저장됩니다.
-- 사용자 설정, `.env`, 대화 로그, 메모, 음악 스냅샷은 아래 로컬 경로에 저장됩니다:
+- 사용자 설정, `.env`, 대화 로그, 메모, 음악 스냅샷, 오류 로그(`data/dtok_app.log`)는 아래 로컬 경로에 저장됩니다:
   - **macOS**: `~/Library/Application Support/kr.me.deskon.dtok/`
   - **Windows**: `%APPDATA%\kr.me.deskon.dtok\`
 

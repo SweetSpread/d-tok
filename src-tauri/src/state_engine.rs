@@ -142,35 +142,20 @@ pub fn apply_state_after_reply(reply_text: &str, next_quest: Option<&str>) {
 }
 
 pub fn build_motivation_prompt(state: &InternalState) -> String {
-    let action_directive = if state.question_cooldown > 0 {
-        format!(
-            "- 현재 질문 쿨타임 중(남은 턴: {})이다. 지금은 꼬리질문('?')을 던지지 말고, \
-             사용자의 말에 공감하거나 위트 있는 짧은 감상만 담백하게 건네라.",
-            state.question_cooldown
-        )
-    } else if state.curiosity >= 65 {
-        "- 현재 호기심이 높다! 단순 맞장구로 끝내지 말고, 방금 사용자가 언급한 **구체적인 작업물·대상·상황 디테일**에 대해 \
-         가볍고 흥미로운 꼬리질문 1개를 자연스럽게 던져라.".to_string()
-    } else if state.boredom >= 70 {
-        "- 현재 지루함이 높다! 뻔한 리액션 대신 '잠깐 딴소리 좀 할게요' 느낌으로 가벼운 취향 질문(음식, 휴식, 소소한 선택 등)이나 \
-         현재 [관찰 목표]와 연결된 화제를 슬쩍 꺼내 분위기를 환기해라.".to_string()
-    } else {
-        "- 현재 상태는 평온하다. 억지로 질문하지 말고 대화 흐름에 맞춰 자연스럽게 티키타카를 이어가라.".to_string()
-    };
-
-    format!(
-        "[네 현재 내적 상태 & 동기부여 엔진]\n\
-         - 지루함 지수: {}/100 | 호기심 지수: {}/100 | 질문 쿨타임: {}턴\n\
-         - 현재 너의 소소한 관찰 목표(Quest): {}\n\
-         {}\n\n\
-         [호기심·지루함 표현 절대 금지선 (위반 금지)]\n\
-         - 사용자의 성격, 습관, 선택을 평가하거나 추궁하는 질문(\"왜 맨날 ~하세요?\", \"원래 ~한 편이세요?\")은 절대 금지한다. 시비조나 취조처럼 들리게 하지 마라.\n\
-         - 궁금증을 드러낼 때는 반드시 **사물·작업 내용·메뉴·취향**을 향해 가볍고 존중하는 톤으로 묻는다.\n\
-         - 현재 관찰 목표가 대화로 어느 정도 풀렸거나 새 흥미거리가 생기면 JSON의 `next_quest`에 다음 소소한 관찰 목표 1줄을 갱신하고, 유지할 거면 `null`로 둬라.",
-        state.boredom,
-        state.curiosity,
-        state.question_cooldown,
-        state.active_quest,
-        action_directive
-    )
+    if state.question_cooldown > 0 {
+        return "대화 팁: 지금은 질문('?') 없이 담백하게 공감·감상만.".to_string();
+    }
+    if state.curiosity >= 65 {
+        return format!(
+            "대화 팁: 방금 언급한 대상·작업 디테일에 가벼운 질문 1개. (관찰목표: {}, 갱신 시 next_quest)",
+            state.active_quest
+        );
+    }
+    if state.boredom >= 70 {
+        return format!(
+            "대화 팁: 가벼운 취향·환기 질문 1개. (관찰목표: {}, 갱신 시 next_quest)",
+            state.active_quest
+        );
+    }
+    String::new()
 }
