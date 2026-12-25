@@ -4,19 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>d-tok</title>
-  <script>
-    try {
-      const savedTheme = localStorage.getItem("dtok_theme");
-      if (savedTheme) document.documentElement.setAttribute("data-theme", savedTheme);
-      const savedVars = localStorage.getItem("dtok_custom_theme_vars");
-      if (savedVars) {
-        const parsed = JSON.parse(savedVars);
-        for (const [k, v] of Object.entries(parsed)) {
-          document.documentElement.style.setProperty(k, v);
-        }
-      }
-    } catch (_) {}
-  </script>
+  <script src="theme-init.js"></script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>

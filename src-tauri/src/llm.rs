@@ -8,8 +8,8 @@ use tokio::sync::Notify;
 
 use crate::config::{
     AppConfig, ClaudeConfig, CloudConfig, LocalConfig, OpenAiConfig, get_anthropic_api_key,
-    get_available_emotions, get_gemini_api_key, get_openai_api_key, load_config, sanitize_min_p,
-    sanitize_temperature, sanitize_top_p,
+    get_available_emotions, get_gemini_api_key, get_local_api_key, get_openai_api_key, load_config,
+    sanitize_min_p, sanitize_temperature, sanitize_top_p,
 };
 use crate::state_engine::{
     apply_state_after_reply, build_motivation_prompt, update_state_before_turn,
@@ -1039,10 +1039,13 @@ async fn call_local_llm(
     messages: &[ChatCompletionMessage],
     sampling: SamplingConfig,
 ) -> Result<String, String> {
-    let client = build_local_http_client(300);
-    let payload = build_local_payload(&local_cfg.model, messages, sampling, true);
+    let mut resolved_cfg = local_cfg.clone();
+    resolved_cfg.api_key = get_local_api_key(Some(local_cfg));
 
-    let mut resp = build_local_request(&client, local_cfg, &payload)
+    let client = build_local_http_client(300);
+    let payload = build_local_payload(&resolved_cfg.model, messages, sampling, true);
+
+    let mut resp = build_local_request(&client, &resolved_cfg, &payload)
         .send()
         .await
         .map_err(format_reqwest_error)?;
@@ -1050,8 +1053,8 @@ async fn call_local_llm(
     // 일부 로컬 서버가 min_p 파라미터를 지원하지 않아 400/422를 반환하면 응답 본문을 비운 뒤 min_p 제외 재시도
     if matches!(resp.status().as_u16(), 400 | 422) && sampling.min_p > 0.0 {
         let _ = resp.bytes().await;
-        let retry_payload = build_local_payload(&local_cfg.model, messages, sampling, false);
-        resp = build_local_request(&client, local_cfg, &retry_payload)
+        let retry_payload = build_local_payload(&resolved_cfg.model, messages, sampling, false);
+        resp = build_local_request(&client, &resolved_cfg, &retry_payload)
             .send()
             .await
             .map_err(format_reqwest_error)?;
@@ -1062,8 +1065,8 @@ async fn call_local_llm(
         let _ = resp.bytes().await;
         let fallback_msgs = merge_system_into_first_user(messages);
         let fallback_payload =
-            build_local_payload(&local_cfg.model, &fallback_msgs, sampling, false);
-        resp = build_local_request(&client, local_cfg, &fallback_payload)
+            build_local_payload(&resolved_cfg.model, &fallback_msgs, sampling, false);
+        resp = build_local_request(&client, &resolved_cfg, &fallback_payload)
             .send()
             .await
             .map_err(format_reqwest_error)?;
@@ -1446,14 +1449,16 @@ async fn update_memo_in_background(
 
     match provider.as_str() {
         "local" => {
+            let mut resolved_local = cfg.local.clone();
+            resolved_local.api_key = get_local_api_key(Some(&cfg.local));
             let local_client = build_local_http_client(180);
             let payload = serde_json::json!({
-                "model": cfg.local.model,
+                "model": resolved_local.model,
                 "messages": [{ "role": "user", "content": update_prompt }],
                 "temperature": 0.3,
                 "max_tokens": LOCAL_MAX_TOKENS,
             });
-            if let Ok(resp) = build_local_request(&local_client, &cfg.local, &payload)
+            if let Ok(resp) = build_local_request(&local_client, &resolved_local, &payload)
                 .send()
                 .await
             {

@@ -37,6 +37,11 @@
 - **로컬 추론(reasoning) 모델 응답 잘림 및 `ParseError` 수정**: 로컬 LLM 요청의 `max_tokens`를 `4096`으로 상향하고 `ChoiceMessage.content`를 `Option<String>`으로 변경해, 추론 토큰 소진으로 `content`가 `null`이 반환될 때 `ParseError` 대신 `finish_reason`/`reasoning` 기반의 실제 원인을 안내하도록 개선
 - **PostgreSQL Direct 전송 패닉 및 오류 원인 은폐 수정**: `threads_inbox` 삽입 쿼리를 `RETURNING id::text` + `try_get::<String, _>(0)`로 바꿔 `id` 컬럼 타입(`INT4`/`INT8`/`UUID`/`TEXT`) 불일치 패닉을 방지하고, `run_db_async`/`run_db_sync`가 `JoinHandle`을 직접 대기해 패닉 시 실제 원인을 반환·기록하도록 개선
 
+### Security
+- **API 키 `.env` 단일 관리 및 평문 저장 차단**: OpenAI·Claude·Local·사용자 프리셋 API 키를 `.env`에서만 관리하도록 변경하고 `dtok_config.json` 직렬화 시 모든 `api_key`를 제외(구버전 JSON에 남아 있던 평문 키는 실행 시 `.env`로 자동 이관 후 제거)
+- **`.env` 파일 권한 강화 (`0600`)**: macOS/Linux 환경에서 `.env` 생성·수정 시 소유자 전용 읽기/쓰기 권한(`0600`)을 강제 적용
+- **WebView CSP 활성화**: 테마 초기화 인라인 스크립트를 `ui/theme-init.js`로 분리하고 `tauri.conf.json`에 `script-src 'self'` 기반 Content Security Policy를 적용
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

@@ -14,13 +14,14 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 use crate::config::{
     AppConfig, CustomTheme, EmojiItem, MAX_RENDER_BUBBLES, StorageConfig, WebhookConfig,
-    build_theme_template_json, get_all_emojis, get_anthropic_api_key, get_dtok_database_url,
-    get_emoji_data_url, get_gemini_api_key, get_openai_api_key, get_webhook_database_url,
-    load_config, parse_theme_pack_json, sanitize_custom_theme, sanitize_min_p,
-    sanitize_storage_mode, sanitize_temperature, sanitize_theme_with_custom, sanitize_top_p,
+    build_theme_template_json, get_all_emojis, get_anthropic_api_key, get_custom_preset_api_key,
+    get_dtok_database_url, get_emoji_data_url, get_gemini_api_key, get_local_api_key,
+    get_openai_api_key, get_webhook_database_url, load_config, parse_theme_pack_json,
+    remove_custom_preset_api_key, sanitize_custom_theme, sanitize_min_p, sanitize_storage_mode,
+    sanitize_temperature, sanitize_theme_with_custom, sanitize_top_p,
     sanitize_webhook_tone_prompt, sanitize_webhook_transport, sanitize_webhook_visibility,
-    save_config, update_anthropic_api_key, update_dtok_database_url, update_gemini_api_key,
-    update_openai_api_key, update_webhook_database_url,
+    save_config, update_anthropic_api_key, update_custom_preset_api_key, update_dtok_database_url,
+    update_gemini_api_key, update_local_api_key, update_openai_api_key, update_webhook_database_url,
 };
 use crate::db::{
     MigrationSummary, migrate_json_to_postgres, reset_app_pool, test_app_db_connection,
@@ -560,6 +561,16 @@ fn get_settings() -> SettingsPayload {
     let gemini_key = get_gemini_api_key();
     let openai_key = get_openai_api_key(Some(&cfg.openai));
     let claude_key = get_anthropic_api_key(Some(&cfg.claude));
+    let local_key = get_local_api_key(Some(&cfg.local));
+    let hydrated_presets = cfg
+        .local
+        .custom_presets
+        .into_iter()
+        .map(|mut cp| {
+            cp.api_key = get_custom_preset_api_key(&cp.id, &cp.api_key);
+            cp
+        })
+        .collect();
     let resolved_theme = sanitize_theme_with_custom(&cfg.theme, &cfg.custom_themes);
     SettingsPayload {
         active_provider: cfg.active_provider,
@@ -591,8 +602,8 @@ fn get_settings() -> SettingsPayload {
         local_preset: cfg.local.preset,
         local_api_url: cfg.local.api_url,
         local_model: cfg.local.model,
-        local_api_key: cfg.local.api_key,
-        custom_presets: cfg.local.custom_presets,
+        local_api_key: local_key,
+        custom_presets: hydrated_presets,
     }
 }
 
@@ -909,7 +920,7 @@ fn save_settings(settings: SettingsPayload) -> AppConfig {
     if !settings.openai_model.trim().is_empty() {
         cfg.openai.model = settings.openai_model;
     }
-    cfg.openai.api_key = settings.openai_api_key.clone();
+    cfg.openai.api_key.clear();
 
     if !settings.claude_api_url.trim().is_empty() {
         cfg.claude.api_url = settings.claude_api_url;
@@ -917,13 +928,37 @@ fn save_settings(settings: SettingsPayload) -> AppConfig {
     if !settings.claude_model.trim().is_empty() {
         cfg.claude.model = settings.claude_model;
     }
-    cfg.claude.api_key = settings.claude_api_key.clone();
+    cfg.claude.api_key.clear();
+
+    let prev_preset_ids: Vec<String> = cfg
+        .local
+        .custom_presets
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    let next_preset_ids: Vec<String> = settings
+        .custom_presets
+        .iter()
+        .map(|p| p.id.clone())
+        .collect();
+    for old_id in prev_preset_ids {
+        if !next_preset_ids.contains(&old_id) {
+            remove_custom_preset_api_key(&old_id);
+        }
+    }
+
+    let mut sanitized_presets = Vec::with_capacity(settings.custom_presets.len());
+    for mut preset in settings.custom_presets {
+        update_custom_preset_api_key(&preset.id, &preset.api_key);
+        preset.api_key.clear();
+        sanitized_presets.push(preset);
+    }
 
     cfg.local.preset = settings.local_preset;
     cfg.local.api_url = settings.local_api_url;
     cfg.local.model = settings.local_model;
-    cfg.local.api_key = settings.local_api_key;
-    cfg.local.custom_presets = settings.custom_presets;
+    cfg.local.api_key.clear();
+    cfg.local.custom_presets = sanitized_presets;
     save_config(&cfg);
 
     if !settings.gemini_api_key.trim().is_empty() {
@@ -935,6 +970,7 @@ fn save_settings(settings: SettingsPayload) -> AppConfig {
     if !settings.claude_api_key.trim().is_empty() {
         update_anthropic_api_key(&settings.claude_api_key);
     }
+    update_local_api_key(&settings.local_api_key);
 
     cfg
 }

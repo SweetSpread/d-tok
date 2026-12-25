@@ -1,6 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const RETENTION_DAYS: i64 = 20;
@@ -31,7 +32,7 @@ pub struct OpenAiConfig {
     pub api_url: String,
     #[serde(default = "default_openai_model")]
     pub model: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub api_key: String,
 }
 
@@ -59,7 +60,7 @@ pub struct ClaudeConfig {
     pub api_url: String,
     #[serde(default = "default_claude_model")]
     pub model: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub api_key: String,
 }
 
@@ -87,6 +88,7 @@ pub struct CustomPreset {
     pub name: String,
     pub api_url: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_key: String,
 }
 
@@ -94,6 +96,7 @@ pub struct CustomPreset {
 pub struct LocalConfig {
     pub api_url: String,
     pub model: String,
+    #[serde(default, skip_serializing)]
     pub api_key: String,
     #[serde(default = "default_local_preset")]
     pub preset: String,
@@ -789,12 +792,123 @@ pub fn get_anthropic_api_key(cfg: Option<&ClaudeConfig>) -> String {
     String::new()
 }
 
-fn update_env_file_key(var_name: &str, clean_key: &str) {
-    let env_path = get_env_path();
-    if let Some(parent) = env_path.parent() {
+fn write_env_file_secure(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if let Ok(mut file) = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+        {
+            let _ = file.write_all(content.as_bytes());
+        }
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = fs::write(path, content);
+    }
+}
+
+fn is_meaningful_local_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("not-needed")
+}
+
+fn custom_preset_env_key(preset_id: &str) -> Option<String> {
+    let clean: String = preset_id
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(format!("LOCAL_PRESET_KEY_{}", clean))
+    }
+}
+
+pub fn get_local_api_key(cfg: Option<&LocalConfig>) -> String {
+    let from_env = read_env_var_with_fallback("LOCAL_API_KEY");
+    if !from_env.is_empty() {
+        return from_env;
+    }
+    if let Some(c) = cfg {
+        let trimmed = c.api_key.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "not-needed".to_string()
+}
+
+pub fn update_local_api_key(new_key: &str) {
+    let clean = new_key.trim();
+    if !is_meaningful_local_key(clean) {
+        unsafe {
+            std::env::remove_var("LOCAL_API_KEY");
+        }
+        remove_env_file_key("LOCAL_API_KEY");
+    } else {
+        unsafe {
+            std::env::set_var("LOCAL_API_KEY", clean);
+        }
+        update_env_file_key("LOCAL_API_KEY", clean);
+    }
+}
+
+pub fn get_custom_preset_api_key(preset_id: &str, legacy_key: &str) -> String {
+    if let Some(env_key) = custom_preset_env_key(preset_id) {
+        let from_env = read_env_var_with_fallback(&env_key);
+        if !from_env.is_empty() {
+            return from_env;
+        }
+    }
+    let trimmed = legacy_key.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    "not-needed".to_string()
+}
+
+pub fn update_custom_preset_api_key(preset_id: &str, new_key: &str) {
+    let Some(env_key) = custom_preset_env_key(preset_id) else {
+        return;
+    };
+    let clean = new_key.trim();
+    if !is_meaningful_local_key(clean) {
+        unsafe {
+            std::env::remove_var(&env_key);
+        }
+        remove_env_file_key(&env_key);
+    } else {
+        unsafe {
+            std::env::set_var(&env_key, clean);
+        }
+        update_env_file_key(&env_key, clean);
+    }
+}
+
+pub fn remove_custom_preset_api_key(preset_id: &str) {
+    if let Some(env_key) = custom_preset_env_key(preset_id) {
+        unsafe {
+            std::env::remove_var(&env_key);
+        }
+        remove_env_file_key(&env_key);
+    }
+}
+
+fn update_env_file_key(var_name: &str, clean_key: &str) {
+    let env_path = get_env_path();
     let prefix = format!("{}=", var_name);
     let existing = fs::read_to_string(&env_path).unwrap_or_default();
     let mut found = false;
@@ -814,7 +928,7 @@ fn update_env_file_key(var_name: &str, clean_key: &str) {
 
     let mut output = lines.join("\n");
     output.push('\n');
-    let _ = fs::write(&env_path, output);
+    write_env_file_secure(&env_path, &output);
 }
 
 pub fn update_gemini_api_key(new_key: &str) {
@@ -884,7 +998,7 @@ fn remove_env_file_key(var_name: &str) {
     if !output.is_empty() {
         output.push('\n');
     }
-    let _ = fs::write(&env_path, output);
+    write_env_file_secure(&env_path, &output);
 }
 
 pub fn get_dtok_database_url() -> String {
@@ -958,11 +1072,67 @@ pub fn mask_database_url(url: &str) -> String {
     trimmed.to_string()
 }
 
+fn sanitize_config_for_disk(cfg: &AppConfig) -> AppConfig {
+    let mut clean = cfg.clone();
+    clean.openai.api_key.clear();
+    clean.claude.api_key.clear();
+    clean.local.api_key.clear();
+    for preset in &mut clean.local.custom_presets {
+        preset.api_key.clear();
+    }
+    clean
+}
+
 pub fn load_config() -> AppConfig {
     let path = get_config_path();
     if path.exists() {
         if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
+            if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&content) {
+                // 구버전 dtok_config.json에 남아 있던 평문 API 키를 .env로 자동 이관하고 JSON에서 제거
+                let mut migrated_plaintext_key = false;
+
+                if !cfg.openai.api_key.trim().is_empty() {
+                    if read_env_var_with_fallback("OPENAI_API_KEY").is_empty() {
+                        update_openai_api_key(&cfg.openai.api_key);
+                    }
+                    cfg.openai.api_key.clear();
+                    migrated_plaintext_key = true;
+                }
+                if !cfg.claude.api_key.trim().is_empty() {
+                    if read_env_var_with_fallback("ANTHROPIC_API_KEY").is_empty() {
+                        update_anthropic_api_key(&cfg.claude.api_key);
+                    }
+                    cfg.claude.api_key.clear();
+                    migrated_plaintext_key = true;
+                }
+                if is_meaningful_local_key(&cfg.local.api_key) {
+                    if read_env_var_with_fallback("LOCAL_API_KEY").is_empty() {
+                        update_local_api_key(&cfg.local.api_key);
+                    }
+                    cfg.local.api_key.clear();
+                    migrated_plaintext_key = true;
+                } else if !cfg.local.api_key.is_empty() {
+                    cfg.local.api_key.clear();
+                    migrated_plaintext_key = true;
+                }
+                for preset in &mut cfg.local.custom_presets {
+                    if is_meaningful_local_key(&preset.api_key) {
+                        if let Some(env_key) = custom_preset_env_key(&preset.id) {
+                            if read_env_var_with_fallback(&env_key).is_empty() {
+                                update_custom_preset_api_key(&preset.id, &preset.api_key);
+                            }
+                        }
+                        preset.api_key.clear();
+                        migrated_plaintext_key = true;
+                    } else if !preset.api_key.is_empty() {
+                        preset.api_key.clear();
+                        migrated_plaintext_key = true;
+                    }
+                }
+
+                if migrated_plaintext_key {
+                    save_config(&cfg);
+                }
                 return cfg;
             }
         }
@@ -974,7 +1144,8 @@ pub fn load_config() -> AppConfig {
 
 pub fn save_config(cfg: &AppConfig) {
     let path = get_config_path();
-    if let Ok(content) = serde_json::to_string_pretty(cfg) {
+    let sanitized = sanitize_config_for_disk(cfg);
+    if let Ok(content) = serde_json::to_string_pretty(&sanitized) {
         let _ = fs::write(path, content);
     }
 }
@@ -1176,5 +1347,43 @@ mod tests {
             mask_database_url("postgres://127.0.0.1:5432/dtok"),
             "postgres://127.0.0.1:5432/dtok"
         );
+    }
+
+    #[test]
+    fn test_config_disk_serialization_excludes_all_api_keys() {
+        let mut cfg = AppConfig::default();
+        cfg.openai.api_key = "sk-openai-secret".to_string();
+        cfg.claude.api_key = "sk-ant-secret".to_string();
+        cfg.local.api_key = "local-secret-token".to_string();
+        cfg.local.custom_presets.push(CustomPreset {
+            id: "12345".to_string(),
+            name: "Custom".to_string(),
+            api_url: "http://localhost:8000/v1/chat/completions".to_string(),
+            model: "test-model".to_string(),
+            api_key: "preset-secret-token".to_string(),
+        });
+
+        let sanitized = sanitize_config_for_disk(&cfg);
+        let serialized = serde_json::to_string_pretty(&sanitized).unwrap();
+        assert!(!serialized.contains("sk-openai-secret"));
+        assert!(!serialized.contains("sk-ant-secret"));
+        assert!(!serialized.contains("local-secret-token"));
+        assert!(!serialized.contains("preset-secret-token"));
+        assert!(!serialized.contains("api_key"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_env_file_secure_sets_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let unique = format!("dtok_env_perm_test_{}.env", std::process::id());
+        let path = std::env::temp_dir().join(unique);
+        let _ = fs::remove_file(&path);
+
+        write_env_file_secure(&path, "TEST_KEY=secret\n");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(mode, 0o600);
     }
 }
